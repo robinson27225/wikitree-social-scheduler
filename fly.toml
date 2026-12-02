@@ -34,4 +34,9 @@ primary_region = "sjc"
 
 [[vm]]
   size = "shared-cpu-1x"
-  memory = "1gb"
+  # 512 MB halves the memory charge. Settings > Backups and disk shows the most memory the server has used; if that
+  # ever gets near 450 MB, go back to "1gb".
+  memory = "512mb"
+
+# A little swap space so a short burst (resizing a big picture) slows the server down instead of crashing it.
+swap_size_mb = 512
