@@ -20,13 +20,26 @@ Runbook for the team: [WIKI PAGE URL] (Docs: page, team members only). Setup and
 
 The digest is a plain-English summary: NEEDS ATTENTION, the next 48 hours, what was posted in the last 24 hours, and heads-up warnings (expiring sign-ins, backup problems, disk nearly full, image host missing).
 
+The digest comes from this address, with the token in an `Authorization: Bearer` header:
+
 ```bash
-curl -s -H "Authorization: Bearer $SOCIAL_SCHEDULER_BRIEF_TOKEN" \
+curl -s -H "Authorization: Bearer $(cat ~/.config/social-scheduler/brief-token)" \
   "https://wikitree-social-scheduler.fly.dev/api/brief?format=text"
 ```
 
-- The token (`BRIEF_TOKEN` in the Fly secrets) is **read-only and opens only the digest**, nothing else. Keep it in the team password manager and in whatever runs the daily brief (an environment variable, not typed into chat). The digest includes short previews of upcoming post text, so treat it as team-internal.
-- If it returns an error or nothing, the server may be down: tell [the person who runs the server], who can run `fly status -a wikitree-social-scheduler`.
+- The token (`BRIEF_TOKEN` in the Fly secrets) is **read-only and opens only the digest**, nothing else. Keep it in the team password manager, and never type it into chat. The digest includes short previews of upcoming post text, so treat it as team-internal.
+- Fly never shows a secret's value again (the Secrets page lists only names and a short fingerprint, which is not the token). If the token is lost, make a new one and set it with `fly secrets set BRIEF_TOKEN=... -a wikitree-social-scheduler`, then save it in the password manager. The app restarts for a few seconds.
+- If it returns an error or nothing, the server may be down: tell [the person who runs the server], who can run `fly status -a wikitree-social-scheduler`. `{"error":"Please sign in."}` means the token was empty or wrong.
+
+### A brief that runs in the cloud (how WikiTree's is set up)
+
+A scheduled brief that runs in Claude's cloud cannot read files on anyone's computer, and a secret typed into a cloud environment's "Environment variables" box is visible to everyone who uses that environment. So the digest is fetched by a small task on a Mac instead, and saved where the cloud brief can read it:
+
+1. The token is saved in a private file on that Mac (`~/.config/social-scheduler/brief-token`, permissions 600), typed in with a hidden prompt, never pasted into chat.
+2. A scheduled task on that Mac, shortly before the brief, runs a small script that downloads the digest with the command above and saves it as `social-scheduler-digest.txt` in a Google Drive folder (My Drive > Claude Sync). It writes to a temporary file first, so a failed download leaves the previous digest in place.
+3. The brief reads that file through its Google Drive connection. The file's first line is the time it was fetched; the brief should say so when the digest is more than about 12 hours old, and say "Social Scheduler status not available" if the file is missing. It never calls the server itself and never sees the token.
+
+This needs that Mac to be awake with the Claude app open at that time (a missed run leaves the older digest, which the brief flags). On a Mac, check that the script writes to the live Google Drive folder under `~/Library/CloudStorage/`: that folder can hold more than one `GoogleDrive-...` entry, and a script that creates the folder with `mkdir -p` can end up writing to a plain local copy that never uploads.
 
 ## What to flag in the daily brief
 
