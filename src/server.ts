@@ -44,7 +44,7 @@ import { readMemory, startMemorySampler } from "./resources.ts";
 import { listColumnSettings, restoreProjectFacebookColumns, saveColumnSettings, wikiRows } from "./wiki.ts";
 import { checkWtc, listChallenges, phaseLabel, removeBuiltInGuestTags, saveWtcRows, WTC_PHASES, wtcRows, wtcTable } from "./wtc.ts";
 import { archiveInfo, checkArchivableMonth, clearMonth, collectStats, importTikTokCsv, monthBeforeLast, monthLabel, monthlyCsv, statsRows } from "./stats.ts";
-import { createTemplate, deleteTemplate, getTemplate, leftoverPlaceholders, listSkips, listTemplates, seedTemplates, seedWikiSettings, setSkip, updateTemplate } from "./templates.ts";
+import { createTemplate, deleteTemplate, getTemplate, leftoverPlaceholders, listSkips, listTemplates, alignWikiCellsWithLivePage, seedTemplates, seedWikiSettings, setSkip, updateTemplate } from "./templates.ts";
 import { seedManualAccounts } from "./seedAccounts.ts";
 import { addUser, listUsers, removeUser, seedAdmins, updateUser } from "./users.ts";
 
@@ -1333,6 +1333,11 @@ if (config.authMode === "google") seedAdmins(config.adminEmails);
 moveSharedKeyToItsOwner();
 seedTemplates();
 seedWikiSettings();
+{
+  const aligned = alignWikiCellsWithLivePage();
+  if (aligned.changed.length) console.log(`Wiki table cells now match the live Social Media Posts page: ${aligned.changed.join("; ")}.`);
+  if (aligned.skipped.length) console.log(`Wiki table cells left as the team set them (paste the new text in Templates by hand): ${aligned.skipped.join("; ")}.`);
+}
 removeBuiltInGuestTags();
 restoreProjectFacebookColumns();
 // The test suite turns this off (SEED_MANUAL_ACCOUNTS=off) so its servers start with no accounts at all.

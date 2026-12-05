@@ -8,7 +8,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wiki-test-"));
 process.env.SOCIAL_SCHEDULER_DATA = dir;
 
 const { defaultColumn, saveColumnSettings, restoreProjectFacebookColumns, wikiLink, wikiRows, WIKI_COLUMNS } = await import("../src/wiki.ts");
-const { createTemplate, seedWikiSettings, getTemplate, listTemplates } = await import("../src/templates.ts");
+const { alignWikiCellsWithLivePage, createTemplate, seedWikiSettings, getTemplate, listTemplates } = await import("../src/templates.ts");
 const { run, getSetting } = await import("../src/db.ts");
 const dbHelpers = await import("../src/db.ts");
 
@@ -261,11 +261,83 @@ describe("templates made before the wiki settings existed", () => {
     assert.equal(getTemplate(roundup)!.wikiPlaylist, "SaturdayRoundup");
     assert.deepEqual(getTemplate(fdn)!.rules.map((r) => `${r.nth}:${r.weekday}`), ["2:5", "4:5"], "2nd and 4th Friday, as the page shows");
     assert.equal(getTemplate(mine)!.wikiStyle, "background:red;", "what the team had set is kept");
-    assert.match(getTemplate(mine)!.wikiSubject, /New_Member_Q_and_A_via_Zoom/);
+    assert.match(getTemplate(mine)!.wikiSubject, /Space:Member Q and A via Zoom\|Member Q&A/);
 
     run("UPDATE templates SET wiki_subject = '' WHERE id = ?", roundup);
     assert.equal(seedWikiSettings(), 0, "and never again");
     assert.equal(getTemplate(roundup)!.wikiSubject, "");
     assert.ok(listTemplates().length >= 3);
+  });
+});
+
+describe("wiki table cells that match the live Space:Social_Media_Posts page", () => {
+  const OLD_ONS = "{{Tag Link|One_Name _Studies}} <br>\'\'\'[[Project:{{surname}}|{{surname}}]]\'\'\'<br>[[Image:Steve_s_Tools-50.png|125px]]";
+  const OLD_QA = "{{Tag Link|New_Members}}<br>\'\'\'[[Space:New_Member_Q_and_A_via_Zoom|Q & A via Zoom]]\'\'\'<br>[[Image:Social Media Livecasts-47.png|150px]]";
+  const OLD_SAT = "{{Tag Link|Saturday_Roundup}}<br>[[Help:LiveCasts|LiveCasts]]<br>[[Space:Saturday Roundup|Saturday Roundup]]<br>[[Image:Saturday Roundup.png|100px]]";
+  const NEW_ONS = "{{Tag Link|One_Name_Studies}}<br>\'\'\'[[Space:{{surname}}_Name_Study|{{surname}}]]\'\'\'<br>[[Image:Steve_s_Tools-50.png|125px]]";
+  const NEW_QA = "{{Tag Link|New_Members}}<br>\'\'\'[[Space:Member Q and A via Zoom|Member Q&A]]\'\'\'<br>[[Image:Social Media Livecasts-47.png|150px]]";
+  const NEW_SAT = "{{Tag Link|Saturday_Roundup}}<br>[[Image:Social_Media_Livecasts-46.png|150px]]";
+
+  const fresh = () => {
+    run("DELETE FROM templates");
+    run("DELETE FROM settings WHERE key = 'wiki_cells_aligned_2026_12'");
+  };
+  const make = (name: string, wikiSubject: string, wikiStyle = "", wikiBold = true) =>
+    createTemplate({ name, body: "x", wikiSubject, wikiStyle, wikiBold }).id;
+
+  it("replaces the old seeded text and fills the two missing colors, keeping the colors and bold the team has", () => {
+    fresh();
+    const ons = make("ONS: One Name Tuesday showcase", OLD_ONS);
+    const qa = make("Mbr Q&A: Member Q&A Session", OLD_QA, "background:#fad158;", false);
+    const sat = make("Saturday Roundup", OLD_SAT, "background:#90C73F;");
+    const qow = make("QoW: Question of the Week", "{{Tag Link|Question_of_the_Week}} {{subject}}<br>[[Image:{{image}}|125px]]");
+    const cc = make("CC: Connection Checkers", "{{Tag Link|Connection_Checkers}} {{theme}}<br>[[{{profile id}}]]<br>[[Image:{{image}}|100px]]");
+
+    const result = alignWikiCellsWithLivePage();
+    assert.equal(result.changed.length, 5);
+    assert.deepEqual(result.skipped, []);
+    assert.equal(getTemplate(ons)!.wikiSubject, NEW_ONS);
+    assert.equal(getTemplate(qa)!.wikiSubject, NEW_QA);
+    assert.equal(getTemplate(qa)!.wikiStyle, "background:#fad158;", "its row color stays");
+    assert.equal(getTemplate(sat)!.wikiSubject, NEW_SAT);
+    assert.equal(getTemplate(sat)!.wikiStyle, "background:#90C73F;", "its row color stays");
+    assert.equal(getTemplate(sat)!.wikiBold, true, "and so does the bold setting");
+    assert.equal(getTemplate(qa)!.wikiBold, false, "a bold setting nobody asked to change is left alone");
+    assert.equal(getTemplate(qow)!.wikiStyle, "background:#ffee99;");
+    assert.equal(getTemplate(cc)!.wikiStyle, "background:#E5EECF;");
+  });
+
+  it("leaves anything the team edited alone and says which ones to paste by hand", () => {
+    fresh();
+    const edited = make("ONS: One Name Tuesday showcase", OLD_ONS + "<br>my extra line");
+    const sat = make("Saturday Roundup", OLD_SAT);
+    const qowOwnColor = make("QoW: Question of the Week", "{{Tag Link|Question_of_the_Week}}", "background:#abcdef;");
+    make("CC: Connection Checkers", "{{Tag Link|Connection_Checkers}}"); // no color: still the old seed's empty value
+    // Member Q&A was deleted on purpose: nothing to do, nothing to report
+
+    const result = alignWikiCellsWithLivePage();
+    assert.equal(getTemplate(edited)!.wikiSubject, OLD_ONS + "<br>my extra line");
+    assert.equal(getTemplate(qowOwnColor)!.wikiStyle, "background:#abcdef;");
+    assert.equal(getTemplate(sat)!.wikiSubject, NEW_SAT, "the untouched one still changes");
+    assert.deepEqual(result.skipped.sort(), ["ONS: One Name Tuesday showcase (subject cell)", "QoW: Question of the Week (row color)"]);
+    assert.ok(result.changed.some((c) => c.startsWith("Saturday Roundup")));
+  });
+
+  it("does nothing the second time, even if the old text comes back", () => {
+    fresh();
+    const ons = make("ONS: One Name Tuesday showcase", OLD_ONS);
+    assert.equal(alignWikiCellsWithLivePage().changed.length, 1);
+    run("UPDATE templates SET wiki_subject = ? WHERE id = ?", OLD_ONS, ons); // someone pastes the old text back
+    const again = alignWikiCellsWithLivePage();
+    assert.deepEqual(again, { changed: [], skipped: [] });
+    assert.equal(getTemplate(ons)!.wikiSubject, OLD_ONS);
+  });
+
+  it("does not report templates that already have the new text (a fresh install)", () => {
+    fresh();
+    make("ONS: One Name Tuesday showcase", NEW_ONS);
+    make("Saturday Roundup", NEW_SAT, "background:#90C73F;");
+    const result = alignWikiCellsWithLivePage();
+    assert.deepEqual(result, { changed: [], skipped: [] });
   });
 });

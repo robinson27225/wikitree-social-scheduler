@@ -228,6 +228,7 @@ const SEEDS: Seed[] = [
     name: "QoW: Question of the Week",
     rules: [at(1)],
     wikiSubject: "{{Tag Link|Question_of_the_Week}} {{subject}}<br>[[Image:{{image}}|125px]]",
+    wikiStyle: "background:#ffee99;",
     wikiBold: true,
     wikiPlaylist: "QuestionOfTheWeek",
     body: `❓#QuestionOfTheWeek {{question}}
@@ -243,7 +244,7 @@ const SEEDS: Seed[] = [
   {
     name: "ONS: One Name Tuesday showcase",
     rules: [at(2)],
-    wikiSubject: "{{Tag Link|One_Name _Studies}} <br>\'\'\'[[Project:{{surname}}|{{surname}}]]\'\'\'<br>[[Image:Steve_s_Tools-50.png|125px]]",
+    wikiSubject: "{{Tag Link|One_Name_Studies}}<br>\'\'\'[[Space:{{surname}}_Name_Study|{{surname}}]]\'\'\'<br>[[Image:Steve_s_Tools-50.png|125px]]",
     wikiBold: true,
     body: `#OneNameTuesday showcase: {{surname}}
 {{blurb}} #WhereGenealogistsCollaborate
@@ -254,6 +255,7 @@ https://www.wikitree.com/genealogy/{{surname|upper}}
     name: "CC: Connection Checkers",
     rules: [at(2)],
     wikiSubject: "{{Tag Link|Connection_Checkers}} {{theme}}<br>[[{{profile id}}]]<br>[[Image:{{image}}|100px]]",
+    wikiStyle: "background:#E5EECF;",
     wikiBold: true,
     wikiPlaylist: "ConnectionCombat",
     body: `🧩This Week's #ConnectionCheckers — {{headline}}
@@ -294,7 +296,7 @@ Read more about {{his/her/their}} WikiTree journey: {{G2G link}}
   {
     name: "Saturday Roundup",
     rules: [at(6)],
-    wikiSubject: "{{Tag Link|Saturday_Roundup}}<br>[[Help:LiveCasts|LiveCasts]]<br>[[Space:Saturday Roundup|Saturday Roundup]]<br>[[Image:Saturday Roundup.png|100px]]",
+    wikiSubject: "{{Tag Link|Saturday_Roundup}}<br>[[Image:Social_Media_Livecasts-46.png|150px]]",
     wikiStyle: "background:#90C73F;",
     wikiBold: true,
     wikiPlaylist: "SaturdayRoundup",
@@ -336,7 +338,7 @@ https://wikitree.com/wiki/Space:WikiTree_Friday_Date_Night
   },
   {
     name: "Mbr Q&A: Member Q&A Session",
-    wikiSubject: "{{Tag Link|New_Members}}<br>\'\'\'[[Space:New_Member_Q_and_A_via_Zoom|Q & A via Zoom]]\'\'\'<br>[[Image:Social Media Livecasts-47.png|150px]]",
+    wikiSubject: "{{Tag Link|New_Members}}<br>\'\'\'[[Space:Member Q and A via Zoom|Member Q&A]]\'\'\'<br>[[Image:Social Media Livecasts-47.png|150px]]",
     wikiStyle: "background:#fad158;",
     rules: [
       { kind: "monthly", nth: 2, weekday: 4, time: "09:00", defaults: { time: "8pm ET" } },
@@ -389,6 +391,47 @@ export function seedWikiSettings(): number {
     }
   }
   return changed;
+}
+
+/**
+ * One-time fixes to the wiki table cells of templates that were seeded earlier, so a pasted "Wiki table row" matches the
+ * live Space:Social_Media_Posts page. Seeding only fills fields that are empty, so changing SEEDS alone changes nothing on
+ * a server that already has its templates. Each fix applies only when the stored value is exactly what the old seed
+ * wrote (nobody on the team edited it); anything the team changed is left alone.
+ */
+const WIKI_CELL_FIXES: { name: string; field: "wikiSubject" | "wikiStyle"; old: string }[] = [
+  { name: "ONS: One Name Tuesday showcase", field: "wikiSubject", old: "{{Tag Link|One_Name _Studies}} <br>\'\'\'[[Project:{{surname}}|{{surname}}]]\'\'\'<br>[[Image:Steve_s_Tools-50.png|125px]]" },
+  { name: "Mbr Q&A: Member Q&A Session", field: "wikiSubject", old: "{{Tag Link|New_Members}}<br>\'\'\'[[Space:New_Member_Q_and_A_via_Zoom|Q & A via Zoom]]\'\'\'<br>[[Image:Social Media Livecasts-47.png|150px]]" },
+  { name: "Saturday Roundup", field: "wikiSubject", old: "{{Tag Link|Saturday_Roundup}}<br>[[Help:LiveCasts|LiveCasts]]<br>[[Space:Saturday Roundup|Saturday Roundup]]<br>[[Image:Saturday Roundup.png|100px]]" },
+  { name: "QoW: Question of the Week", field: "wikiStyle", old: "" },
+  { name: "CC: Connection Checkers", field: "wikiStyle", old: "" },
+];
+
+export interface WikiCellFixResult {
+  changed: string[];
+  /** Templates whose cell the team had edited: they need the new text pasted in by hand. */
+  skipped: string[];
+}
+
+export function alignWikiCellsWithLivePage(): WikiCellFixResult {
+  const result: WikiCellFixResult = { changed: [], skipped: [] };
+  if (getSetting("wiki_cells_aligned_2026_12") === "true") return result;
+  setSetting("wiki_cells_aligned_2026_12", "true");
+  for (const fix of WIKI_CELL_FIXES) {
+    const seed = SEEDS.find((s) => s.name === fix.name);
+    const next = seed?.[fix.field];
+    if (!seed || !next) continue;
+    const label = `${fix.name} (${fix.field === "wikiSubject" ? "subject cell" : "row color"})`;
+    const existing = all("SELECT * FROM templates WHERE name = ?", fix.name).map(templateOf)[0];
+    if (!existing) continue; // deleted on purpose: nothing to fix
+    if (existing[fix.field] !== fix.old) {
+      if (existing[fix.field] !== next) result.skipped.push(label);
+      continue;
+    }
+    updateTemplate(existing.id, { [fix.field]: next });
+    result.changed.push(label);
+  }
+  return result;
 }
 
 // ---------------------------------------------------------------- weeks where a regular post isn't happening
