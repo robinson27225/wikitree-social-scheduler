@@ -102,6 +102,7 @@ What each one does:
 | `BACKUP_PASSPHRASE` | Encrypts each backup before it leaves the server |
 | `BRIEF_TOKEN` | Read-only key for the daily brief (`Authorization: Bearer …`) |
 | `BACKUP_S3_*` | The private backup bucket |
+| `GOOGLE_SHEETS_SERVICE_ACCOUNT` | Optional: the Google service account key (JSON, or base64 of it) that lets "Send links to the sheet" write to the Social Media Post Schedule sheet. See HANDOVER.md. `SOCIAL_SHEET_ID` changes the sheet. |
 | `ALERT_WEBHOOK_URL` | Optional chat alerts |
 | `BACKUP_HOUR`, `BACKUP_KEEP` | Optional: hour of the nightly backup (default 3, server time) and how many to keep (default 7) |
 

@@ -1020,6 +1020,8 @@ function renderPost(post) {
       sharedEditable && el("button", { onclick: () => openEdit(post) }, somePosted ? "Edit text & time for the rest" : "Edit shared text & time"),
       post.targets.some((t) => t.status === "posted") &&
         el("button", { onclick: () => (post.wtc ? openWtcTable(post.wtc.challenge) : openWiki({ post: post.id })) }, post.wtc ? "Challenge table" : "Wiki table row"),
+      post.sheetTab && post.targets.some((t) => t.status === "posted") &&
+        el("button", { onclick: () => openSheetLinks(post) }, "Send links to the sheet"),
       el("button", { class: post.wtc ? "" : "link", onclick: () => openWtcPost(post) }, post.wtc ? `Challenge: ${post.wtc.challenge}, ${post.wtc.phaseLabel}` : "Challenge post…"),
       state.accounts.some((a) => !post.targets.some((t) => t.accountId === a.id)) &&
         el("button", { onclick: () => openAddChannels(post) }, "Add channels"),
@@ -1528,6 +1530,7 @@ async function loadSettings() {
   $("set-key").placeholder = s.apiKeySet ? "•••••••• (saved, type to replace)" : "sk-ant-…";
   $("key-state").textContent = s.apiKeyFromEnv ? "(using ANTHROPIC_API_KEY from your environment)" : s.apiKeySet ? "(saved)" : "";
   state.wikiColumns = await api("/api/wiki-columns").catch(() => null);
+  loadSheetLinkSettings();
   renderAccountList();
   const teamShown = state.me.mode === "google";
   for (const card of document.querySelectorAll(".team-only")) card.hidden = !teamShown;
@@ -2024,6 +2027,136 @@ async function refreshWiki() {
   }
 }
 
+// ------------------------------------------------------------------ send a post's links to the Social Media Post Schedule sheet
+
+let sheetPost = null;
+let sheetPreview = null;
+
+function sheetRows(preview, replaceBoxes) {
+  const rows = preview.channels.map((c) => {
+    let status;
+    let box = null;
+    if (!c.link) status = el("span", { class: "muted" }, c.why ? `no link (${c.why})` : "no link");
+    else if (c.state === "same") status = el("span", { class: "ok" }, "already in the sheet");
+    else if (c.state === "conflict") {
+      box = el("input", { type: "checkbox", "aria-label": `Replace the ${c.label} link in the sheet` });
+      replaceBoxes.set(c.header, box);
+      status = el("span", { class: "err" }, "the sheet has a different link: ", el("code", {}, c.existing), " ");
+    } else status = el("span", {}, "will be written");
+    return el("tr", {},
+      el("th", { scope: "row" }, c.label),
+      el("td", {}, c.link ? el("code", {}, c.link) : ""),
+      el("td", {}, status, box && el("label", { class: "small" }, box, " Replace it")));
+  });
+  return el("table", { class: "sheet-links" }, el("tbody", {}, ...rows));
+}
+
+async function refreshSheetLinks() {
+  $("sheet-msg").textContent = "";
+  $("sheet-msg").className = "small";
+  $("sheet-send").disabled = true;
+  $("sheet-addrow").hidden = true;
+  $("sheet-where").textContent = "Reading the sheet…";
+  $("sheet-body").replaceChildren();
+  let preview;
+  try {
+    preview = await api(`/api/posts/${sheetPost.id}/sheet-links`);
+  } catch (e) {
+    $("sheet-where").textContent = "";
+    $("sheet-msg").textContent = e.message;
+    $("sheet-msg").className = "small err";
+    return;
+  }
+  sheetPreview = preview;
+  const boxes = new Map();
+  $("sheet-where").replaceChildren(
+    preview.row
+      ? el("span", {}, "Tab ", el("strong", {}, preview.tab), ", row ", String(preview.row.number), ": ", el("strong", {}, preview.row.label || preview.date))
+      : el("span", { class: "err" }, `No row for ${preview.date} in ${preview.tab}.`));
+  const parts = [];
+  for (const w of preview.warnings) parts.push(el("p", { class: "small err" }, w));
+  if (preview.row || preview.channels.some((c) => c.link)) parts.push(sheetRows(preview, boxes));
+  if (preview.noLink.length) parts.push(el("p", { class: "small muted" }, `No link yet for: ${preview.noLink.join(", ")}. Add them to the post first if you want them in the sheet; those cells are left as they are.`));
+  $("sheet-body").replaceChildren(...parts);
+  sheetPost.boxes = boxes;
+  $("sheet-addrow").hidden = Boolean(preview.row) || !preview.channels.some((c) => c.link);
+  $("sheet-addrow").textContent = `Add a row for ${preview.date} at row ${preview.addRowAt}`;
+  $("sheet-send").disabled = !preview.row || !preview.canSend;
+  if (preview.row && !preview.canSend) $("sheet-msg").textContent = "Nothing new to write.";
+}
+
+function openSheetLinks(post) {
+  sheetPost = { id: post.id, boxes: new Map() };
+  sheetPreview = null;
+  $("sheet-dialog").showModal();
+  refreshSheetLinks();
+}
+
+async function sendSheetLinks(addRow) {
+  if (!sheetPreview) return;
+  const replace = [...sheetPost.boxes].filter(([, box]) => box.checked).map(([header]) => header);
+  $("sheet-send").disabled = true;
+  $("sheet-addrow").disabled = true;
+  $("sheet-msg").className = "small";
+  $("sheet-msg").textContent = "Writing to the sheet…";
+  try {
+    const r = await api(`/api/posts/${sheetPost.id}/sheet-links`, { method: "POST", body: { replace, addRow } });
+    const lines = [];
+    if (r.written.length) lines.push(`Wrote ${r.written.map((w) => w.label).join(", ")} to ${r.tab}, row ${r.row}${r.addedRow ? " (a new row)" : ""}. Links updated: ${r.updatedAt}.`);
+    else lines.push("Nothing was written.");
+    if (r.kept.length) lines.push(`Left as they were (the sheet has a different link): ${r.kept.map((k) => k.label).join(", ")}.`);
+    $("sheet-msg").textContent = lines.join(" ");
+    $("sheet-msg").className = `small ${r.written.length ? "ok" : ""}`;
+    $("sheet-addrow").hidden = true;
+    sheetPreview = null;
+    const preview = await api(`/api/posts/${sheetPost.id}/sheet-links`).catch(() => null);
+    if (preview) {
+      const boxes = new Map();
+      $("sheet-body").replaceChildren(sheetRows(preview, boxes));
+      sheetPost.boxes = boxes;
+    }
+  } catch (e) {
+    $("sheet-msg").textContent = e.message;
+    $("sheet-msg").className = "small err";
+    $("sheet-send").disabled = false;
+  } finally {
+    $("sheet-addrow").disabled = false;
+  }
+}
+
+/** Settings > Sheet links: which tab of the sheet each template's posts send their links to. */
+async function loadSheetLinkSettings() {
+  const root = $("sheetlinks-map");
+  let info;
+  try {
+    info = await api("/api/sheet-links/settings");
+  } catch (e) {
+    root.replaceChildren(el("p", { class: "err small" }, e.message));
+    return;
+  }
+  $("sheetlinks-state").textContent = info.connection.message;
+  $("sheetlinks-state").className = `small ${info.connection.ok ? "ok" : "err"}`;
+  root.replaceChildren(
+    ...info.templates.map((t) => {
+      const select = el("select", { "aria-label": `Sheet tab for ${t.name}` },
+        el("option", { value: "" }, "not sent"),
+        ...info.tabs.map((tab) => el("option", { value: tab.tab }, `${tab.tab} (${tab.short})`)));
+      select.value = t.tab;
+      select.addEventListener("change", async () => {
+        t.tab = select.value;
+        try {
+          await api("/api/sheet-links/settings", { method: "PUT", body: { map: Object.fromEntries(info.templates.map((x) => [x.id, x.tab])) } });
+          toast("Saved");
+          loadQueue().catch(() => {});
+        } catch (e) {
+          toast(e.message);
+        }
+      });
+      return el("label", { class: "wikicol" }, `${t.name}: `, select);
+    }),
+  );
+}
+
 function openWiki(query) {
   wikiQuery = query;
   wikiTyped = {};
@@ -2410,6 +2543,9 @@ async function init() {
     } catch (e) { say("wtc-rows-msg", e.message, false); }
   });
   $("wiki-close").addEventListener("click", () => $("wiki-dialog").close());
+  $("sheet-close").addEventListener("click", () => $("sheet-dialog").close());
+  $("sheet-send").addEventListener("click", () => sendSheetLinks(false));
+  $("sheet-addrow").addEventListener("click", () => sendSheetLinks(true));
   $("wiki-copy").addEventListener("click", () => copyToClipboard($("wiki-text").value));
 
   // templates

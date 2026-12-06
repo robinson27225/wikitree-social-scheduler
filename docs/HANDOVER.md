@@ -29,6 +29,7 @@ That's all. There is nothing to install and no computer has to stay on.
 - If a hand-posted channel (X, Reddit, TikTok, YouTube Community) was marked posted on the wrong post, use **Not posted after all** on that channel's row to put it back as a reminder, or **Edit link** to correct its link.
 - For X, Reddit and the YouTube Community tab: if you **Prepare now** and then schedule the post on that site's own tool, press **I've scheduled it there** in the Queue. It stops asking for attention until its time, then asks you to check it went out and mark it posted.
 - To record a post on the wiki's social media posts table: in the **Queue**, **Wiki table row** on a posted post (or **Wiki table rows (last 7 days)**) gives the whole row to paste (day, subject, a link per platform, and the YouTube and G2G cell). If it asks for a blank (an image name, a profile id), fill it in. Paste each hand-posted (X, Reddit) link when you mark it posted, or its cell stays empty.
+- **Send links to the sheet:** after a showcase post (One Name Tuesday, One Place Wednesday, Project Showcase, Cemetery Showcase) has gone out, press **Send links to the sheet** on it in the **Queue**. It first shows a preview: which tab and row of the Social Media Post Schedule sheet it found (matched on the post's date, Eastern time), and each channel's link or "no link". Press **Send** to write them. Only the `Facebook link`, `X link`, `Mastodon link`, `Bluesky link`, `LinkedIn link`, `Instagram link`, `Threads link`, `TikTok link`, `Reddit link`, `YouTube link` and `Links updated` columns are ever touched, found by their headings in row 1, so the columns can be moved. A cell stays empty where the post didn't go. A link already in the sheet is never blanked, and a different link is only replaced if you tick **Replace it**. If the sheet has no row for the date, it says so and offers to add one at the bottom (it never uses a neighbouring row). Paste a hand-posted (X, Reddit, TikTok) link when you mark it posted, or that cell stays empty. Nothing is ever written until you press Send. Setup is under "Send links to the sheet" below.
 - **WikiTree Challenge posts:** when scheduling, tick **This is a WikiTree Challenge post**, name the challenge (for example WTC 12) and pick the stage (Open, Week out, Two days, Kick-Off, Chat, Halfway, Winding Down, Wrap-Up, Reveal, Highlights). It can also be set later with **Challenge post…** in the Queue. The Queue's **Challenge table** button gives the whole table for a challenge: channels down the side (Facebook, X, Mastodon, Bluesky, LinkedIn, Instagram, Threads, YouTube and Reddit), stages across, a link where a post went out and the usual blank link where one hasn't. Each row names only WikiTree's own account; a guest's or host's tag can be typed into a row there and is saved. Challenge posts don't appear in the everyday table's rows.
 - **Several pictures in one post:** choose the first picture, then press **+ add** on the other pictures in the library (they show their order). Give each its own description. A post is one video or up to 20 pictures, not both. Each channel posts as many as it takes: Bluesky 4, Mastodon usually 4, Facebook 10, Instagram 10 (a carousel), Threads 20, LinkedIn 20. The compose screen says when a channel will post only the first few. Hand-posted channels (X, Reddit, TikTok) get a download button for every picture.
 - **Posting any channel by hand:** tick **I'll post this one by hand** under a channel when scheduling, or press **Post by hand instead** on its row in the Queue. The app then sends nothing for that channel (and takes back a copy Facebook, Mastodon or YouTube was holding); at the post time it shows as Ready with Copy text, the download, Open the page and **Mark as posted**. **Let the app post it** hands it back.
@@ -68,6 +69,25 @@ Press **Test** next to each account in Settings. Green means it works. Red means
 | **Claude drafting** (optional) | Your own Anthropic API key | Click **Claude: add API key** at the top of the page and paste it. Each person uses their own key, so nobody's drafts are billed to someone else. Posting works without it |
 
 Tokens made from a person's own Facebook login can stop working if that person leaves the Page, changes their password or is removed from the Meta app. That is the usual reason a Test fails; the fix is to reconnect.
+
+### Send links to the sheet (set up once)
+
+The Scheduler writes to the sheet through a Google "service account": a robot Google account that you add to the sheet as an Editor. Its key lives only in a Fly secret.
+
+1. In the Google Cloud console (a project of your own is fine), turn on the **Google Sheets API** (APIs and services, Library).
+2. Create a **service account** (IAM and admin, Service accounts, Create). No roles are needed. Open it, **Keys**, **Add key**, **Create new key**, **JSON**. A `.json` file downloads. Copy the account's email address (it ends `.iam.gserviceaccount.com`).
+3. Open the Social Media Post Schedule sheet, **Share**, paste that email address, give it **Editor**. Turn off "Notify people". That is the only sheet it can see.
+4. In your own terminal (not in chat), set the secret from the downloaded file, then delete the file:
+
+   ```
+   fly secrets set -a wikitree-social-scheduler GOOGLE_SHEETS_SERVICE_ACCOUNT="$(base64 < ~/Downloads/YOUR-KEY-FILE.json | tr -d '\n')"
+   rm ~/Downloads/YOUR-KEY-FILE.json
+   ```
+
+   The app restarts. **Settings > Sheet links** then says "Connected as ..." with the robot's email address.
+5. In **Settings > Sheet links** (administrators), choose which tab each template sends to. One Name Tuesday, One Place Wednesday and Project Showcase are set up already. When the Cemetery Showcase template exists, pick **Cemetery Showcase (CSH)** for it.
+
+If the sheet is ever copied, set `SOCIAL_SHEET_ID` (a Fly secret or in `fly.toml`) to the new sheet's id. If a key is lost or leaked, delete it in the Google Cloud console and make a new one. Messages in the dialog say plainly what is wrong (missing heading, protected cells, sheet not shared with the robot, Sheets API not turned on).
 
 ### Who can get in if the administrators are all away
 

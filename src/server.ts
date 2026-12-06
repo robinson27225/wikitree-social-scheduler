@@ -42,6 +42,7 @@ import { audit, AUDIT_KEEP_DAYS, pruneAudit, recentAudit } from "./audit.ts";
 import { config } from "./config.ts";
 import { readMemory, startMemorySampler } from "./resources.ts";
 import { listColumnSettings, restoreProjectFacebookColumns, saveColumnSettings, wikiRows } from "./wiki.ts";
+import { listSheetLinkSettings, previewSheetLinks, saveSheetLinkSettings, seedSheetLinkTabs, sendSheetLinks, tabForTemplate } from "./sheet-links.ts";
 import { checkWtc, listChallenges, phaseLabel, removeBuiltInGuestTags, saveWtcRows, WTC_PHASES, wtcRows, wtcTable } from "./wtc.ts";
 import { archiveInfo, checkArchivableMonth, clearMonth, collectStats, importTikTokCsv, monthBeforeLast, monthLabel, monthlyCsv, statsRows } from "./stats.ts";
 import { createTemplate, deleteTemplate, getTemplate, leftoverPlaceholders, listSkips, listTemplates, alignWikiCellsWithLivePage, seedTemplates, seedWikiSettings, setSkip, updateTemplate } from "./templates.ts";
@@ -310,6 +311,8 @@ function postsWithTargets(whereSql = "", ...params: unknown[]) {
       })),
       libraryId: libraryIdOf(String(post.source_path)),
       templateId: post.template_id ?? null,
+      // The tab of the Social Media Post Schedule sheet this post's links can be sent to, or null (Settings > Sheet links).
+      sheetTab: tabForTemplate(post.template_id),
       wtc: post.wtc_phase ? { challenge: post.wtc_challenge, phase: post.wtc_phase, phaseLabel: phaseLabel(String(post.wtc_phase)) } : null,
       scheduledAt: post.scheduled_at,
       targets: all(
@@ -1148,6 +1151,33 @@ app.put("/api/wiki-columns", requireAdmin, (req, res) => {
   res.json(listColumnSettings());
 });
 
+app.get("/api/sheet-links/settings", requireAdmin, (_req, res) => {
+  res.json(listSheetLinkSettings());
+});
+
+app.put("/api/sheet-links/settings", requireAdmin, (req, res) => {
+  saveSheetLinkSettings(req.body?.map);
+  audit(req, "sheet-links.settings", "");
+  res.json(listSheetLinkSettings());
+});
+
+/** What "Send links to the sheet" would do for one post: the tab, the row it found and each channel's link. Writes nothing. */
+app.get("/api/posts/:id/sheet-links", async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) throw new HttpError(400, "That isn't a post.");
+  res.json(await previewSheetLinks(id));
+});
+
+/** Writes the links to the sheet. Only ever called by pressing Send on that preview. */
+app.post("/api/posts/:id/sheet-links", async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) throw new HttpError(400, "That isn't a post.");
+  const replace = Array.isArray(req.body?.replace) ? req.body.replace.filter((h: unknown): h is string => typeof h === "string") : [];
+  const result = await sendSheetLinks(id, { replace, addRow: req.body?.addRow === true });
+  audit(req, "sheet-links.send", `post ${id} to ${result.tab} row ${result.row}: ${result.written.map((w) => w.label).join(", ") || "nothing written"}`);
+  res.json(result);
+});
+
 app.get("/api/export/published", (req, res) => {
   const from = typeof req.query.from === "string" && req.query.from ? Date.parse(req.query.from) : NaN;
   const to = typeof req.query.to === "string" && req.query.to ? Date.parse(req.query.to) : NaN;
@@ -1333,6 +1363,7 @@ if (config.authMode === "google") seedAdmins(config.adminEmails);
 moveSharedKeyToItsOwner();
 seedTemplates();
 seedWikiSettings();
+seedSheetLinkTabs();
 {
   const aligned = alignWikiCellsWithLivePage();
   if (aligned.changed.length) console.log(`Wiki table cells now match the live Social Media Posts page: ${aligned.changed.join("; ")}.`);

@@ -324,6 +324,13 @@
           </div>
 
           <div class="card admin-only" hidden>
+            <h2>Sheet links</h2>
+            <p class="muted small">After a showcase post has gone out, <strong>Send links to the sheet</strong> (in the Queue) writes its links into that day's row of the Social Media Post Schedule sheet, for the G2G post page to use. Choose which tab of the sheet each kind of post goes to. Posts from a template left on "not sent" don't show the button.</p>
+            <p id="sheetlinks-state" class="small"></p>
+            <div id="sheetlinks-map" class="sheetlinks-map"></div>
+          </div>
+
+          <div class="card admin-only" hidden>
             <h2>Recent activity</h2>
             <p class="muted small">Who signed in, scheduled, edited or changed settings. Newest first.</p>
             <div id="activity" class="activity"></div>
@@ -376,6 +383,20 @@
         <div class="row end">
           <button type="button" id="wiki-copy">Copy</button>
           <button type="button" id="wiki-close" class="primary">Close</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="sheet-dialog">
+      <form method="dialog" id="sheet-form">
+        <h2>Send links to the sheet</h2>
+        <p id="sheet-where" class="small"></p>
+        <div id="sheet-body"></div>
+        <p id="sheet-msg" class="small"></p>
+        <div class="row end">
+          <button type="button" id="sheet-addrow" hidden>Add a row for this date</button>
+          <button type="button" id="sheet-send" class="primary" disabled>Send</button>
+          <button type="button" id="sheet-close">Close</button>
         </div>
       </form>
     </dialog>

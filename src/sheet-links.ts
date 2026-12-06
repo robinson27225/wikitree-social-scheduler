@@ -1,0 +1,375 @@
+import { all, getJsonSetting, getSetting, setJsonSetting, setSetting } from "./db.ts";
+import { config } from "./config.ts";
+import { cellDate, colLetter, easternDate, easternStamp, findColumns, formatDateLike, normalizeHeader, sheetsClient, type CellWrite, type DateStyle } from "./sheets.ts";
+import { columnFor, projectFacebook } from "./wiki.ts";
+import { listTemplates } from "./templates.ts";
+import { HttpError } from "./util.ts";
+
+/**
+ * "Send links to the sheet": after a showcase post has gone out, its link on each platform is written to that day's row of the
+ * Social Media Post Schedule sheet, so the G2G post page can show them. It only ever happens when a person presses Send on a
+ * preview, writes only the "... link" columns and "Links updated", and never replaces a link that is already there unless
+ * that is asked for, one cell at a time.
+ */
+
+/** The sheet's link columns, found by their header text in row 1. */
+export const LINK_COLUMNS = [
+  { header: "Facebook link", column: "facebook", label: "Facebook" },
+  { header: "X link", column: "twitter", label: "X" },
+  { header: "Mastodon link", column: "mastodon", label: "Mastodon" },
+  { header: "Bluesky link", column: "bluesky", label: "Bluesky" },
+  { header: "LinkedIn link", column: "linkedin", label: "LinkedIn" },
+  { header: "Instagram link", column: "instagram", label: "Instagram" },
+  { header: "Threads link", column: "threads", label: "Threads" },
+  { header: "TikTok link", column: "tiktok", label: "TikTok" },
+  { header: "Reddit link", column: "reddit", label: "Reddit" },
+  { header: "YouTube link", column: "youtube", label: "YouTube" },
+] as const;
+
+export const UPDATED_HEADER = "Links updated";
+
+export interface ShowcaseTab {
+  tab: string;
+  /** what the showcase is called on the posts page */
+  short: string;
+  /** the header of the column that holds the date to match */
+  dateHeader: string;
+  /** how that column's dates look, for adding a row */
+  dateStyle: DateStyle;
+  /** headers whose first matching column says what the row is about, shown in the preview (the first that has text wins) */
+  labelHeaders: string[];
+  /** the weekday the showcase goes out on (0 is Sunday), to warn when the date looks wrong */
+  weekday: number;
+}
+
+export const SHOWCASE_TABS: ShowcaseTab[] = [
+  { tab: "Cemetery Showcase", short: "CSH", dateHeader: "Post date (Fri)", dateStyle: "weekday-mdy", labelHeaders: ["Cemetery category name"], weekday: 5 },
+  { tab: "ONS Showcase", short: "ONS", dateHeader: "Date of Post", dateStyle: "yyyymmdd-number", labelHeaders: ["ONS"], weekday: 2 },
+  { tab: "Project Showcase", short: "PSH", dateHeader: "Post Week", dateStyle: "mdy", labelHeaders: ["Project"], weekday: 4 },
+  { tab: "OPS Showcase", short: "OPS", dateHeader: "Date of Post", dateStyle: "yyyymmdd-number", labelHeaders: ["Study", "Place", "One Place Study"], weekday: 3 },
+];
+
+const tabInfo = (tab: string) => SHOWCASE_TABS.find((t) => t.tab === tab) ?? null;
+
+// ---------------------------------------------------------------- which template goes to which tab
+
+const MAP_SETTING = "sheet_link_tabs";
+type TabMap = Record<string, string>;
+const savedMap = () => getJsonSetting<TabMap>(MAP_SETTING, {});
+
+/** The tab a template's posts send their links to, or null when the template has none. */
+export function tabForTemplate(templateId: number | null | undefined): string | null {
+  if (templateId == null) return null;
+  const tab = savedMap()[String(templateId)];
+  return tab && tabInfo(tab) ? tab : null;
+}
+
+export function listSheetLinkSettings() {
+  const map = savedMap();
+  return {
+    tabs: SHOWCASE_TABS.map((t) => ({ tab: t.tab, short: t.short })),
+    templates: listTemplates().map((t) => ({ id: t.id, name: t.name, tab: tabForTemplate(t.id) ?? "" })),
+    connection: connectionState(),
+    mapped: Object.keys(map).length,
+  };
+}
+
+export function connectionState(): { ok: boolean; email: string | null; message: string } {
+  if (config.sheetsProblem) return { ok: false, email: null, message: `Not working: ${config.sheetsProblem}` };
+  if (!config.sheets) return { ok: false, email: null, message: "Not set up yet: no Google service account key has been added." };
+  return { ok: true, email: config.sheets.clientEmail, message: `Connected as ${config.sheets.clientEmail}. The sheet must be shared with this address as an Editor.` };
+}
+
+export function saveSheetLinkSettings(input: unknown): void {
+  if (!input || typeof input !== "object") throw new HttpError(400, "Send the tab for each template.");
+  const known = new Set(listTemplates().map((t) => String(t.id)));
+  const next: TabMap = {};
+  for (const [id, tab] of Object.entries(input as Record<string, unknown>)) {
+    if (!known.has(id)) throw new HttpError(400, "That template doesn't exist.");
+    if (typeof tab !== "string" || (tab !== "" && !tabInfo(tab))) throw new HttpError(400, "That isn't a tab of the sheet.");
+    if (tab) next[id] = tab;
+  }
+  setJsonSetting(MAP_SETTING, next);
+}
+
+const PROPOSED: { match: RegExp; tab: string }[] = [
+  { match: /^ONS\b/i, tab: "ONS Showcase" },
+  { match: /^OPS\b/i, tab: "OPS Showcase" },
+  { match: /^Project Showcase$/i, tab: "Project Showcase" },
+  { match: /^CSH\b|cemetery showcase/i, tab: "Cemetery Showcase" },
+];
+
+/** One time, on startup: the proposed mapping for the templates that exist, without overriding any choice already made. */
+export function seedSheetLinkTabs(): number {
+  if (getSetting("sheet_link_tabs_seeded") === "true") return 0;
+  setSetting("sheet_link_tabs_seeded", "true");
+  const map = savedMap();
+  let added = 0;
+  for (const t of listTemplates()) {
+    if (map[String(t.id)] !== undefined) continue;
+    const hit = PROPOSED.find((p) => p.match.test(t.name));
+    if (hit) {
+      map[String(t.id)] = hit.tab;
+      added++;
+    }
+  }
+  if (added) setJsonSetting(MAP_SETTING, map);
+  return added;
+}
+
+// ---------------------------------------------------------------- the links of one post
+
+export interface ChannelLink {
+  header: string;
+  label: string;
+  /** the full address to write, or "" when there is none */
+  link: string;
+  /** why there is no link, when there is none */
+  why: string;
+}
+
+const isUrl = (text: string) => /^https?:\/\/\S+$/i.test(text.trim());
+
+interface PostInfo {
+  postId: number;
+  scheduledAt: string;
+  templateId: number | null;
+  channels: ChannelLink[];
+  /** channels the post went to without a link (posted by hand and nothing pasted in, or not posted yet) */
+  noLink: string[];
+}
+
+export function postLinks(postId: number): PostInfo {
+  const rows = all(
+    `SELECT p.id AS post_id, p.scheduled_at, p.template_id, t.status, t.url, t.external_id, a.id AS account_id, a.kind, a.label
+       FROM posts p
+       JOIN targets t ON t.post_id = p.id
+       JOIN accounts a ON a.id = t.account_id
+      WHERE p.id = ?
+      ORDER BY t.id`,
+    postId,
+  );
+  if (rows.length === 0) throw new HttpError(404, "No such post.");
+  const first = rows[0];
+  const byColumn = new Map<string, { link: string; main: boolean; why: string }[]>();
+  for (const r of rows) {
+    const account = { id: Number(r.account_id), kind: String(r.kind), label: String(r.label) };
+    const column = columnFor(account);
+    if (!column) continue;
+    let link = "";
+    let why = "";
+    const status = String(r.status);
+    const url = String(r.url ?? "").trim();
+    if (status !== "posted") why = status === "failed" || status === "missed" ? `didn't post (${status})` : "not posted yet";
+    else if (isUrl(url)) link = url;
+    else if (account.kind === "youtube" && r.external_id) link = `https://www.youtube.com/watch?v=${String(r.external_id)}`;
+    else why = "posted by hand, no link pasted in";
+    const list = byColumn.get(column) ?? [];
+    list.push({ link, main: !projectFacebook(account) && account.kind !== "manual", why });
+    byColumn.set(column, list);
+  }
+  const channels: ChannelLink[] = [];
+  for (const col of LINK_COLUMNS) {
+    const list = byColumn.get(col.column);
+    if (!list) continue;
+    // The first account with a link fills the column. For Facebook, WikiTree's own Page wins over a project or event Page.
+    // For YouTube, the video itself wins over a link pasted in for a Community post.
+    const withLink = list.filter((l) => l.link);
+    const pick = withLink.find((l) => l.main) ?? withLink[0];
+    channels.push({ header: col.header, label: col.label, link: pick?.link ?? "", why: pick ? "" : list[0].why });
+  }
+  return {
+    postId: Number(first.post_id),
+    scheduledAt: String(first.scheduled_at),
+    templateId: first.template_id == null ? null : Number(first.template_id),
+    channels,
+    noLink: channels.filter((c) => !c.link).map((c) => c.label),
+  };
+}
+
+// ---------------------------------------------------------------- the preview, and the send
+
+export type CellState = "new" | "same" | "conflict" | "none";
+
+export interface PreviewChannel extends ChannelLink {
+  /** what the sheet cell holds now */
+  existing: string;
+  state: CellState;
+}
+
+export interface SheetLinksPreview {
+  postId: number;
+  tab: string;
+  short: string;
+  /** the post's date in Eastern time, YYYY-MM-DD */
+  date: string;
+  /** null when the sheet has no row for that date */
+  row: { number: number; label: string } | null;
+  /** the row that would be added at the bottom, when there is none */
+  addRowAt: number | null;
+  channels: PreviewChannel[];
+  noLink: string[];
+  warnings: string[];
+  /** true when something can be written (a new link, or a replacement that is asked for) */
+  canSend: boolean;
+}
+
+interface Located {
+  grid: unknown[][];
+  headerCols: Map<string, number>;
+  dateCol: number;
+  rowIndex: number; // 0-based in the grid, or -1
+  lastUsed: number; // 0-based index of the last row with anything in it
+}
+
+const text = (value: unknown) => (value === undefined || value === null ? "" : String(value).trim());
+
+async function locate(info: ShowcaseTab, date: string): Promise<Located> {
+  const grid = await sheetsClient().readTab(info.tab);
+  const header = grid[0] ?? [];
+  const wanted = [info.dateHeader, ...LINK_COLUMNS.map((c) => c.header), UPDATED_HEADER];
+  const found = findColumns(header, wanted);
+  if (found.missing.length) {
+    throw new HttpError(409, `The "${info.tab}" tab has no column headed "${found.missing[0]}" in row 1${found.missing.length > 1 ? ` (or ${found.missing.length - 1} more)` : ""}. Nothing was written.`);
+  }
+  if (found.repeated.length) {
+    throw new HttpError(409, `The "${info.tab}" tab has more than one column headed "${found.repeated[0]}", so the Scheduler can't tell which to use. Nothing was written.`);
+  }
+  const dateCol = found.index.get(info.dateHeader)!;
+  const matches: number[] = [];
+  grid.forEach((row, i) => {
+    if (i > 0 && cellDate(row[dateCol]) === date) matches.push(i);
+  });
+  if (matches.length > 1) {
+    throw new HttpError(409, `The "${info.tab}" tab has ${matches.length} rows for ${date} (rows ${matches.map((m) => m + 1).join(", ")}). Tidy that up so there is one, then try again. Nothing was written.`);
+  }
+  let lastUsed = 0;
+  grid.forEach((row, i) => {
+    if (row.some((c) => text(c) !== "")) lastUsed = i;
+  });
+  return { grid, headerCols: found.index, dateCol, rowIndex: matches[0] ?? -1, lastUsed };
+}
+
+/** A short way to say which row it is: its date and what the row is about. */
+function rowLabel(info: ShowcaseTab, located: Located, date: string): string {
+  const row = located.grid[located.rowIndex] ?? [];
+  const dateText = String(formatDateLike(date, "weekday-mdy"));
+  const header = located.grid[0] ?? [];
+  let about = "";
+  for (const wantedHeader of info.labelHeaders) {
+    const i = header.findIndex((h) => normalizeHeader(h) === normalizeHeader(wantedHeader));
+    if (i >= 0 && text(row[i])) {
+      about = text(row[i]);
+      break;
+    }
+  }
+  return [dateText, about].filter(Boolean).join(", ");
+}
+
+const weekdayName = (n: number) => ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][n];
+
+export async function previewSheetLinks(postId: number): Promise<SheetLinksPreview> {
+  const links = postLinks(postId);
+  const tab = tabForTemplate(links.templateId);
+  const info = tab ? tabInfo(tab) : null;
+  if (!tab || !info) throw new HttpError(400, "This post's template isn't connected to a tab of the sheet. An administrator can do that in Settings, under Sheet links.");
+  const date = easternDate(links.scheduledAt);
+  const located = await locate(info, date);
+
+  const warnings: string[] = [];
+  const dayOfWeek = new Date(`${date}T12:00:00Z`).getUTCDay();
+  if (dayOfWeek !== info.weekday) warnings.push(`${date} is a ${weekdayName(dayOfWeek)}, but ${info.tab} posts go out on ${weekdayName(info.weekday)}s. Check this is the right date.`);
+
+  const row = located.rowIndex >= 0 ? located.grid[located.rowIndex] : null;
+  const channels: PreviewChannel[] = links.channels.map((c) => {
+    const existing = row ? text(row[located.headerCols.get(c.header)!]) : "";
+    let state: CellState = "none";
+    if (c.link) state = !existing ? "new" : existing === c.link ? "same" : "conflict";
+    return { ...c, existing, state };
+  });
+  const canSend = channels.some((c) => c.state === "new" || c.state === "conflict");
+  return {
+    postId,
+    tab,
+    short: info.short,
+    date,
+    row: row ? { number: located.rowIndex + 1, label: rowLabel(info, located, date) } : null,
+    addRowAt: row ? null : located.lastUsed + 2,
+    channels,
+    noLink: links.noLink,
+    warnings,
+    canSend,
+  };
+}
+
+export interface SendOptions {
+  /** the headers of differing cells the person agreed to replace */
+  replace?: string[];
+  /** add a row at the bottom for this date when the sheet has none */
+  addRow?: boolean;
+  now?: Date;
+}
+
+export interface SendResult {
+  tab: string;
+  row: number;
+  addedRow: boolean;
+  written: { header: string; label: string; link: string }[];
+  kept: { header: string; label: string; existing: string; link: string }[];
+  unchanged: string[];
+  noLink: string[];
+  updatedAt: string | null;
+}
+
+/**
+ * Writes the chosen links. It reads the sheet again first, so what is written is judged against what is there now, not
+ * against what the preview showed a minute ago.
+ */
+export async function sendSheetLinks(postId: number, options: SendOptions = {}): Promise<SendResult> {
+  const links = postLinks(postId);
+  const tab = tabForTemplate(links.templateId);
+  const info = tab ? tabInfo(tab) : null;
+  if (!tab || !info) throw new HttpError(400, "This post's template isn't connected to a tab of the sheet.");
+  const date = easternDate(links.scheduledAt);
+  const located = await locate(info, date);
+  const replace = new Set((options.replace ?? []).map(String));
+
+  let rowNumber: number;
+  const writes: CellWrite[] = [];
+  let addedRow = false;
+  if (located.rowIndex >= 0) {
+    rowNumber = located.rowIndex + 1;
+  } else if (options.addRow) {
+    rowNumber = located.lastUsed + 2;
+    addedRow = true;
+    writes.push({ row: rowNumber, col: located.dateCol, value: formatDateLike(date, info.dateStyle) });
+  } else {
+    throw new HttpError(409, `No row for ${date} in ${info.tab}. Nothing was written.`);
+  }
+  const row = located.grid[rowNumber - 1] ?? [];
+
+  const result: SendResult = { tab, row: rowNumber, addedRow, written: [], kept: [], unchanged: [], noLink: links.noLink, updatedAt: null };
+  for (const c of links.channels) {
+    if (!c.link) continue; // nothing to say for this channel: its cell is left exactly as it is
+    const col = located.headerCols.get(c.header)!;
+    const existing = text(row[col]);
+    if (existing === c.link) {
+      result.unchanged.push(c.label);
+    } else if (existing && !replace.has(c.header)) {
+      result.kept.push({ header: c.header, label: c.label, existing, link: c.link });
+    } else {
+      writes.push({ row: rowNumber, col, value: c.link });
+      result.written.push({ header: c.header, label: c.label, link: c.link });
+    }
+  }
+  if (result.written.length === 0) {
+    // Nothing to put in. Do not even stamp "Links updated", and if a row was to be added, do not add an empty one.
+    return { ...result, addedRow: false };
+  }
+  result.updatedAt = easternStamp(options.now ?? new Date());
+  writes.push({ row: rowNumber, col: located.headerCols.get(UPDATED_HEADER)!, value: result.updatedAt });
+  await sheetsClient().writeCells(tab, writes);
+  return result;
+}
+
+export { colLetter };

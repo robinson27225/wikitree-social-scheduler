@@ -326,3 +326,12 @@ details.card[hidden] { display: none; }
 .settings-bar .spacer { flex: 1; }
 .settings-bar [hidden] { display: none; }
 .chip-button { font-size: 13px; padding: 4px 11px; border-radius: 99px; background: var(--surface); border: 1px solid var(--border); }
+
+/* Send links to the sheet */
+.sheetlinks-map { display: grid; gap: 8px; }
+.sheetlinks-map .wikicol { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.sheetlinks-map .wikicol select { width: auto; padding: 3px 6px; }
+table.sheet-links { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 13px; }
+table.sheet-links th, table.sheet-links td { text-align: left; vertical-align: top; padding: 4px 8px 4px 0; border-bottom: 1px solid var(--border, #ddd); }
+table.sheet-links code { word-break: break-all; font-size: 12px; }
+#sheet-dialog { max-width: 760px; width: 92vw; }

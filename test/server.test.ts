@@ -1092,3 +1092,30 @@ describe("fixing a hand-posted post that was marked posted by mistake", () => {
     assert.equal((await call("POST", "/api/targets/99999/unmark-posted", {})).status, 404);
   });
 });
+
+describe("sending links to the sheet, before the sheet is connected", () => {
+  it("explains what is missing instead of failing, and never reaches Google", async () => {
+    const manual = await addAccount("manual", "Reddit for the sheet", { url: "https://www.reddit.com/r/wikitree/submit" });
+    const made = await call("POST", "/api/posts", { text: "A showcase", scheduledAt: later(500), accountIds: [manual] });
+    const preview = await call("GET", `/api/posts/${made.json.id}/sheet-links`);
+    assert.equal(preview.status, 400);
+    assert.match(preview.json.error, /isn't connected to a tab|isn't set up yet/);
+    assert.equal((await call("GET", "/api/posts/abc/sheet-links")).status, 400);
+    assert.equal((await call("POST", "/api/posts/abc/sheet-links", {})).status, 400);
+    assert.equal((await call("POST", `/api/posts/${made.json.id}/sheet-links`, {})).status, 400, "nothing is written without a connection");
+  });
+
+  it("lists the templates and tabs for Settings, and saves a choice", async () => {
+    const shown = await call("GET", "/api/sheet-links/settings");
+    assert.equal(shown.status, 200);
+    assert.equal(shown.json.connection.ok, false);
+    assert.deepEqual(shown.json.tabs.map((t: any) => t.short), ["CSH", "ONS", "PSH", "OPS"]);
+    const ons = shown.json.templates.find((t: any) => t.name.startsWith("ONS: One Name Tuesday"));
+    assert.equal(ons.tab, "ONS Showcase", "the proposed mapping was set up on first start");
+    const saved = await call("PUT", "/api/sheet-links/settings", { map: { [ons.id]: "Project Showcase" } });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.json.templates.find((t: any) => t.id === ons.id).tab, "Project Showcase");
+    assert.equal((await call("PUT", "/api/sheet-links/settings", { map: { [ons.id]: "Nowhere" } })).status, 400);
+    await call("PUT", "/api/sheet-links/settings", { map: { [ons.id]: "ONS Showcase" } });
+  });
+});

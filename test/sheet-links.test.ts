@@ -1,0 +1,431 @@
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, describe, it } from "node:test";
+import { startFake, type Fake, type Reply, type Req } from "./fake.ts";
+
+/**
+ * "Send links to the sheet", against a stand-in Google (a token endpoint and a few tabs held in memory). Nothing here ever
+ * talks to the real sheet.
+ */
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sheet-links-test-"));
+process.env.SOCIAL_SCHEDULER_DATA = dir;
+
+// ---- the stand-in Google
+type Grid = unknown[][];
+const tabs = new Map<string, Grid>();
+let denyWrites: string | null = null;
+
+const colIndex = (letters: string) => [...letters].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+
+function handle(req: Req): Reply {
+  if (req.path === "/token") {
+    const assertion = req.form().get("assertion") ?? "";
+    assert.equal(assertion.split(".").length, 3, "a signed sign-in request");
+    return { json: { access_token: "test-token", expires_in: 3600 } };
+  }
+  assert.equal(req.headers.authorization, "Bearer test-token");
+  const m = /^\/v4\/spreadsheets\/[\w-]+(\/.*)$/.exec(req.path);
+  if (!m) return { status: 404, json: { error: { message: "no" } } };
+  if (req.method === "GET" && m[1].startsWith("/values/")) {
+    const range = decodeURIComponent(m[1].slice("/values/".length));
+    const name = /^'(.*)'$/.exec(range)?.[1].replace(/''/g, "'");
+    const grid = name === undefined ? undefined : tabs.get(name);
+    if (!grid) return { status: 400, json: { error: { message: `Unable to parse range: ${range}` } } };
+    return { json: { range, values: grid.map((r) => [...r]) } };
+  }
+  if (req.method === "POST" && m[1] === "/values:batchUpdate") {
+    if (denyWrites) return { status: 403, json: { error: { message: denyWrites } } };
+    const body = req.json<{ valueInputOption: string; data: { range: string; values: unknown[][] }[] }>();
+    assert.equal(body.valueInputOption, "RAW", "values are written as plain text, never as formulas");
+    for (const d of body.data) {
+      const r = /^'(.*)'!([A-Z]+)(\d+)$/.exec(d.range)!;
+      const grid = tabs.get(r[1].replace(/''/g, "'"))!;
+      const row = Number(r[3]) - 1;
+      while (grid.length <= row) grid.push([]);
+      grid[row][colIndex(r[2])] = d.values[0][0];
+    }
+    return { json: { totalUpdatedCells: body.data.length } };
+  }
+  return { status: 404, json: { error: { message: "unknown" } } };
+}
+
+const { privateKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+const KEY_EMAIL = "scheduler-robot@wikitree-test.iam.gserviceaccount.com";
+let fake: Fake;
+fake = await startFake(handle);
+process.env.GOOGLE_SHEETS_SERVICE_ACCOUNT = JSON.stringify({
+  client_email: KEY_EMAIL,
+  private_key: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+  token_uri: `${fake.base}/token`,
+});
+process.env.SHEETS_API_BASE = fake.base;
+
+const sheets = await import("../src/sheets.ts");
+const links = await import("../src/sheet-links.ts");
+const { run } = await import("../src/db.ts");
+const { createTemplate } = await import("../src/templates.ts");
+const { saveColumnSettings } = await import("../src/wiki.ts");
+
+after(() => {
+  fake.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// ---- helpers for building the tabs and the posts
+const LINK_HEADERS = ["Facebook link", "X link", "Mastodon link", "Bluesky link", "LinkedIn link", "Instagram link", "Threads link", "TikTok link", "Reddit link", "YouTube link", "Links updated"];
+const blank = (n: number) => Array.from({ length: n }, () => "");
+
+/** A tab: some of the sheet's own columns first, then the link columns, with another column of the sheet's in between. */
+function tab(name: string, before: string[], after: string[] = []): { headers: string[]; col: (h: string) => number } {
+  const headers = [...before, ...LINK_HEADERS.slice(0, 5), "Notes", ...LINK_HEADERS.slice(5), ...after];
+  tabs.set(name, [headers]);
+  return { headers, col: (h) => headers.indexOf(h) };
+}
+
+const now = new Date().toISOString();
+const account = (kind: string, label: string) => Number(run("INSERT INTO accounts (kind, label, config, created_at) VALUES (?, ?, '{}', ?)", kind, label, now).lastInsertRowid);
+const fb = account("facebook", "WikiTree (Facebook)");
+const fbProject = account("facebook", "WikiTree's Cemeterist Project (Facebook)");
+const mast = account("mastodon", "WikiTree on Mastodon");
+const bsky = account("bluesky", "WikiTree on BlueSky");
+const li = account("linkedin", "WikiTree on LinkedIn");
+const ig = account("instagram", "@wikitreers (Instagram)");
+const th = account("threads", "@wikitreers (Threads)");
+const tw = account("manual", "WikiTree on Twitter");
+const rd = account("manual", "WikiTree on Reddit");
+const tk = account("manual", "WikiTree on TikTok");
+const yt = account("youtube", "WikiTreers (YouTube)");
+
+const csh = createTemplate({ name: "CSH: Cemetery Showcase", body: "x" }).id;
+const ons = createTemplate({ name: "ONS: One Name Tuesday showcase", body: "x" }).id;
+const ops = createTemplate({ name: "OPS: One Place Wednesday showcase", body: "x" }).id;
+const psh = createTemplate({ name: "Project Showcase", body: "x" }).id;
+const qow = createTemplate({ name: "QoW: Question of the Week", body: "x" }).id;
+
+type Link = [number, string | null, string?];
+function post(templateId: number | null, at: string, targets: Link[]): number {
+  const id = Number(
+    run("INSERT INTO posts (text, title, alt_text, media_file, source_path, scheduled_at, created_at, template_id) VALUES ('x', '', '', '', '', ?, ?, ?)", at, now, templateId).lastInsertRowid,
+  );
+  for (const [acct, url, status] of targets) {
+    run("INSERT INTO targets (post_id, account_id, status, url, posted_at, external_id) VALUES (?, ?, ?, ?, ?, NULL)", id, acct, status ?? "posted", url, at);
+  }
+  return id;
+}
+
+const FRIDAY = "2026-12-11T13:15:00.000Z"; // 8:15 AM Eastern
+const serial = (iso: string) => Math.round((Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) - Date.UTC(1899, 11, 30)) / 86_400_000);
+
+describe("the small helpers", () => {
+  it("reads a date however the sheet holds it", () => {
+    const { cellDate } = sheets;
+    assert.equal(cellDate("Fri 12/11/2026"), "2026-12-11");
+    assert.equal(cellDate("12/10/2026"), "2026-12-10");
+    assert.equal(cellDate("1/5/2027"), "2027-01-05");
+    assert.equal(cellDate(20261215), "2026-12-15");
+    assert.equal(cellDate("20261215"), "2026-12-15");
+    assert.equal(cellDate(serial("2026-12-08")), "2026-12-08");
+    assert.equal(cellDate("2026-12-11 08:15 ET"), "2026-12-11");
+    assert.equal(cellDate("13/45/2026"), null);
+    assert.equal(cellDate("Shaw"), null);
+    assert.equal(cellDate(""), null);
+    assert.equal(cellDate(undefined), null);
+  });
+
+  it("finds columns by header text, ignoring case and spacing, and reports what is missing or repeated", () => {
+    const found = sheets.findColumns(["Date", " facebook  LINK ", "Notes", "Notes", "X link:"], ["Facebook link", "X link", "Notes", "Reddit link"]);
+    assert.equal(found.index.get("Facebook link"), 1);
+    assert.equal(found.index.get("X link"), 4);
+    assert.deepEqual(found.repeated, ["Notes"]);
+    assert.deepEqual(found.missing, ["Reddit link"]);
+  });
+
+  it("names columns like a spreadsheet", () => {
+    assert.deepEqual([0, 25, 26, 27, 51, 52].map(sheets.colLetter), ["A", "Z", "AA", "AB", "AZ", "BA"]);
+  });
+
+  it("writes a new date the way the tab's own dates look", () => {
+    assert.equal(sheets.formatDateLike("2026-12-09", "yyyymmdd-number"), 20261209);
+    assert.equal(sheets.formatDateLike("2026-12-11", "weekday-mdy"), "Fri 12/11/2026");
+    assert.equal(sheets.formatDateLike("2026-12-10", "mdy"), "12/10/2026");
+  });
+
+  it("makes anything that looks like a formula plain text", () => {
+    assert.equal(sheets.plainCell("=HYPERLINK(1)"), "'=HYPERLINK(1)");
+    assert.equal(sheets.plainCell("+1"), "'+1");
+    assert.equal(sheets.plainCell("@x"), "'@x");
+    assert.equal(sheets.plainCell("https://example.com"), "https://example.com");
+  });
+
+  it("gives Eastern time, and the Eastern date of a late-evening post", () => {
+    assert.equal(sheets.easternStamp(new Date("2026-12-11T13:15:00Z")), "2026-12-11 08:15 ET");
+    assert.equal(sheets.easternStamp(new Date("2026-07-11T12:05:00Z")), "2026-07-11 08:05 ET", "daylight time");
+    assert.equal(sheets.easternDate("2026-12-12T03:00:00Z"), "2026-12-11", "10 PM on Friday in Eastern");
+  });
+});
+
+describe("which tab each template sends to", () => {
+  it("proposes the mapping once, for the templates that exist, and leaves the others alone", () => {
+    assert.equal(links.seedSheetLinkTabs(), 4);
+    assert.equal(links.tabForTemplate(csh), "Cemetery Showcase");
+    assert.equal(links.tabForTemplate(ons), "ONS Showcase");
+    assert.equal(links.tabForTemplate(ops), "OPS Showcase");
+    assert.equal(links.tabForTemplate(psh), "Project Showcase");
+    assert.equal(links.tabForTemplate(qow), null);
+    assert.equal(links.tabForTemplate(null), null);
+    assert.equal(links.seedSheetLinkTabs(), 0, "only ever once");
+  });
+
+  it("lets an administrator change it, and refuses what isn't a template or a tab", () => {
+    links.saveSheetLinkSettings({ [csh]: "Project Showcase" });
+    assert.equal(links.tabForTemplate(csh), "Project Showcase");
+    links.saveSheetLinkSettings({ [csh]: "Cemetery Showcase", [ons]: "ONS Showcase", [ops]: "OPS Showcase", [psh]: "Project Showcase", [qow]: "" });
+    assert.equal(links.tabForTemplate(qow), null);
+    assert.throws(() => links.saveSheetLinkSettings({ [qow]: "Somewhere Else" }), /isn't a tab/);
+    assert.throws(() => links.saveSheetLinkSettings({ 999999: "ONS Showcase" }), /doesn't exist/);
+    assert.throws(() => links.saveSheetLinkSettings("nope"), /Send the tab/);
+    const shown = links.listSheetLinkSettings();
+    assert.equal(shown.connection.ok, true);
+    assert.equal(shown.templates.find((t) => t.id === csh)?.tab, "Cemetery Showcase");
+  });
+});
+
+let firstId = 0;
+
+describe("the preview and the send", () => {
+  it("finds the Friday row of the Cemetery tab by its text date, and writes only the link columns", async () => {
+    const t = tab("Cemetery Showcase", ["Post date (Fri)", "Cemetery category name", "Status"]);
+    const grid = tabs.get("Cemetery Showcase")!;
+    grid.push(["Fri 12/4/2026", "Elsewhere Cemetery", "done"]);
+    grid.push(["Fri 12/11/2026", "Mount Pleasant Cemetery, Toronto, Ontario", "scheduled", ...blank(t.headers.length - 3)]);
+    grid.push(["Fri 12/18/2026", "Later Cemetery", "idea"]);
+    const id = post(csh, FRIDAY, [
+      [fb, "https://www.facebook.com/WikiTreeOfficial/posts/999"],
+      [fbProject, "https://www.facebook.com/CemeteristProject/posts/1"],
+      [mast, "https://wikitree.social/@WikiTree/111"],
+      [bsky, "https://bsky.app/profile/wikitree.com/post/abc"],
+      [ig, "https://www.instagram.com/p/XYZ/"],
+      [tw, null],
+      [yt, "https://www.youtube.com/watch?v=abcdefghijk"],
+    ]);
+
+    firstId = id;
+    const preview = await links.previewSheetLinks(id);
+    assert.equal(preview.tab, "Cemetery Showcase");
+    assert.equal(preview.date, "2026-12-11");
+    assert.equal(preview.row?.number, 3);
+    assert.match(preview.row!.label, /Fri 12\/11\/2026, Mount Pleasant Cemetery, Toronto, Ontario/);
+    assert.deepEqual(preview.warnings, []);
+    const by = Object.fromEntries(preview.channels.map((c) => [c.label, c]));
+    assert.equal(by.Facebook.link, "https://www.facebook.com/WikiTreeOfficial/posts/999", "WikiTree's own Page wins over a project Page");
+    assert.equal(by.Facebook.state, "new");
+    assert.equal(by.X.link, "");
+    assert.match(by.X.why, /by hand/);
+    assert.equal(by.YouTube.link, "https://www.youtube.com/watch?v=abcdefghijk");
+    assert.deepEqual(preview.noLink, ["X"]);
+    assert.equal(preview.canSend, true);
+    assert.ok(grid[2].slice(t.col("Facebook link")).every((c) => c === ""), "previewing wrote nothing");
+    assert.equal(fake.to("/v4/spreadsheets").filter((r) => r.method === "POST").length, 0, "a preview never writes");
+
+    const result = await links.sendSheetLinks(id, { now: new Date("2026-12-11T13:20:00Z") });
+    assert.equal(result.row, 3);
+    assert.deepEqual(result.written.map((w) => w.label), ["Facebook", "Mastodon", "Bluesky", "Instagram", "YouTube"]);
+    assert.equal(result.updatedAt, "2026-12-11 08:20 ET");
+    const row = tabs.get("Cemetery Showcase")![2];
+    assert.equal(row[t.col("Facebook link")], "https://www.facebook.com/WikiTreeOfficial/posts/999");
+    assert.equal(row[t.col("Mastodon link")], "https://wikitree.social/@WikiTree/111");
+    assert.equal(row[t.col("Instagram link")], "https://www.instagram.com/p/XYZ/");
+    assert.equal(row[t.col("YouTube link")], "https://www.youtube.com/watch?v=abcdefghijk");
+    assert.equal(row[t.col("X link")] ?? "", "", "no placeholder where the post did not go");
+    assert.equal(row[t.col("Links updated")], "2026-12-11 08:20 ET");
+    // everything else in the tab is exactly as it was
+    assert.deepEqual(tabs.get("Cemetery Showcase")![1], ["Fri 12/4/2026", "Elsewhere Cemetery", "done"]);
+    assert.deepEqual(tabs.get("Cemetery Showcase")![3], ["Fri 12/18/2026", "Later Cemetery", "idea"]);
+    assert.deepEqual(row.slice(0, 3), ["Fri 12/11/2026", "Mount Pleasant Cemetery, Toronto, Ontario", "scheduled"]);
+    assert.equal(row[t.col("Notes")] ?? "", "");
+  });
+
+  it("sending again changes nothing and does not stamp the time again", async () => {
+    const id = firstId;
+    const before = JSON.stringify(tabs.get("Cemetery Showcase"));
+    const calls = fake.requests.length;
+    const again = await links.sendSheetLinks(id, { now: new Date("2026-12-11T15:00:00Z") });
+    assert.equal(again.written.length, 0);
+    assert.ok(again.unchanged.includes("Facebook"));
+    assert.equal(JSON.stringify(tabs.get("Cemetery Showcase")), before);
+    assert.equal(fake.requests.slice(calls).filter((r) => r.method === "POST").length, 0);
+    const preview = await links.previewSheetLinks(id);
+    assert.equal(preview.canSend, false);
+  });
+
+  it("matches the ONS tab whether the date is a yyyymmdd number or a date serial", async () => {
+    // the real tab has two columns headed "ONS" (the surname, then the study), and its own columns before the links
+    const t = tab("ONS Showcase", ["ONS", "Date of Post", "GOONS?", "ONS"]);
+    const grid = tabs.get("ONS Showcase")!;
+    grid.push(["Smith", 20261208]);
+    grid.push(["Shaw", serial("2026-12-15")]);
+    grid.push(["Jones", 20261222]);
+    const tuesday = post(ons, "2026-12-15T14:00:00.000Z", [[fb, "https://www.facebook.com/WikiTreeOfficial/posts/5"]]);
+    const preview = await links.previewSheetLinks(tuesday);
+    assert.equal(preview.row?.number, 3);
+    assert.equal(preview.row!.label, "Tue 12/15/2026, Shaw");
+    await links.sendSheetLinks(tuesday);
+    assert.equal(grid[2][t.col("Facebook link")], "https://www.facebook.com/WikiTreeOfficial/posts/5");
+    const earlier = post(ons, "2026-12-08T14:00:00.000Z", [[fb, "https://www.facebook.com/WikiTreeOfficial/posts/4"]]);
+    assert.equal((await links.previewSheetLinks(earlier)).row?.number, 2);
+  });
+
+  it("matches the Project tab by its m/d/yyyy text", async () => {
+    const t = tab("Project Showcase", ["Post Week", "Project"]);
+    const grid = tabs.get("Project Showcase")!;
+    grid.push(["12/3/2026", "Other Project"]);
+    grid.push(["12/10/2026", "Cemeterist Project"]);
+    const thursday = post(psh, "2026-12-10T14:00:00.000Z", [[li, "https://www.linkedin.com/feed/update/urn:li:share:1"]]);
+    const preview = await links.previewSheetLinks(thursday);
+    assert.equal(preview.row?.number, 3);
+    await links.sendSheetLinks(thursday);
+    assert.equal(grid[2][t.col("LinkedIn link")], "https://www.linkedin.com/feed/update/urn:li:share:1");
+  });
+
+  it("says there is no row, never guesses a neighbour, and adds one at the bottom only when asked", async () => {
+    const t = tab("OPS Showcase", ["Date of Post", "Study"]);
+    const grid = tabs.get("OPS Showcase")!;
+    const wednesday = post(ops, "2026-12-09T14:00:00.000Z", [[th, "https://www.threads.net/@wikitreers/post/ABC"], [rd, "https://www.reddit.com/r/wikitree/comments/1x/"]]);
+    const preview = await links.previewSheetLinks(wednesday);
+    assert.equal(preview.row, null);
+    assert.equal(preview.addRowAt, 2);
+    await assert.rejects(links.sendSheetLinks(wednesday), /No row for 2026-12-09 in OPS Showcase/);
+    assert.equal(grid.length, 1, "nothing was written");
+
+    const added = await links.sendSheetLinks(wednesday, { addRow: true, now: new Date("2026-12-09T14:05:00Z") });
+    assert.equal(added.addedRow, true);
+    assert.equal(added.row, 2);
+    assert.equal(grid[1][t.col("Date of Post")], 20261209, "the date looks like the ONS tab's");
+    assert.equal(grid[1][t.col("Threads link")], "https://www.threads.net/@wikitreers/post/ABC");
+    assert.equal(grid[1][t.col("Reddit link")], "https://www.reddit.com/r/wikitree/comments/1x/");
+    assert.equal((await links.previewSheetLinks(wednesday)).row?.number, 2, "the new row is found next time");
+  });
+
+  it("never writes an empty value over a link already there, and asks before replacing a different one", async () => {
+    const t = tab("Cemetery Showcase", ["Post date (Fri)", "Cemetery category name", "Status"]);
+    const grid = tabs.get("Cemetery Showcase")!;
+    const old = "https://www.facebook.com/WikiTreeOfficial/posts/OLD";
+    const xOld = "https://twitter.com/WikiTreers/status/77";
+    const row = ["Fri 12/18/2026", "Later Cemetery", "idea", ...blank(t.headers.length - 3)];
+    row[t.col("Facebook link")] = old;
+    row[t.col("X link")] = xOld;
+    grid.push(row);
+    const id = post(csh, "2026-12-18T13:00:00.000Z", [
+      [fb, "https://www.facebook.com/WikiTreeOfficial/posts/NEW"],
+      [tw, null], // posted by hand, no link pasted in: must not blank the X cell
+      [mast, "https://wikitree.social/@WikiTree/222"],
+    ]);
+    const preview = await links.previewSheetLinks(id);
+    const by = Object.fromEntries(preview.channels.map((c) => [c.label, c]));
+    assert.equal(by.Facebook.state, "conflict");
+    assert.equal(by.Facebook.existing, old);
+    assert.equal(by.X.state, "none");
+    assert.equal(by.Mastodon.state, "new");
+
+    const kept = await links.sendSheetLinks(id);
+    assert.deepEqual(kept.written.map((w) => w.label), ["Mastodon"]);
+    assert.deepEqual(kept.kept.map((k) => k.label), ["Facebook"]);
+    assert.equal(grid[1][t.col("Facebook link")], old, "the different link is left alone unless asked");
+    assert.equal(grid[1][t.col("X link")], xOld, "an empty value never replaces a link");
+
+    const replaced = await links.sendSheetLinks(id, { replace: ["Facebook link"] });
+    assert.deepEqual(replaced.written.map((w) => w.label), ["Facebook"]);
+    assert.equal(grid[1][t.col("Facebook link")], "https://www.facebook.com/WikiTreeOfficial/posts/NEW");
+    assert.equal(grid[1][t.col("X link")], xOld);
+  });
+
+  it("uses a project Page's link when the post went to no other Facebook Page, and ignores posts that did not go out", async () => {
+    const t = tab("Cemetery Showcase", ["Post date (Fri)", "Cemetery category name", "Status"]);
+    const grid = tabs.get("Cemetery Showcase")!;
+    grid.push(["Fri 12/25/2026", "Another Cemetery", "idea", ...blank(t.headers.length - 3)]);
+    const id = post(csh, "2026-12-25T13:00:00.000Z", [
+      [fbProject, "https://www.facebook.com/CemeteristProject/posts/2"],
+      [bsky, null, "failed"],
+      [ig, null, "scheduled"],
+    ]);
+    const preview = await links.previewSheetLinks(id);
+    const by = Object.fromEntries(preview.channels.map((c) => [c.label, c]));
+    assert.equal(by.Facebook.link, "https://www.facebook.com/CemeteristProject/posts/2");
+    assert.match(by.Bluesky.why, /didn't post/);
+    assert.match(by.Instagram.why, /not posted yet/);
+    await links.sendSheetLinks(id);
+    assert.equal(grid[1][t.col("Facebook link")], "https://www.facebook.com/CemeteristProject/posts/2");
+    assert.equal(grid[1][t.col("Bluesky link")] ?? "", "");
+  });
+
+  it("puts a link that looks like a formula in as plain text", async () => {
+    const t = tab("Cemetery Showcase", ["Post date (Fri)", "Cemetery category name", "Status"]);
+    const grid = tabs.get("Cemetery Showcase")!;
+    grid.push(["Fri 1/1/2027", "Formula Cemetery", "idea", ...blank(t.headers.length - 3)]);
+    // Tab-less, but a pasted "link" of a hand-posted channel could be anything; only http(s) addresses are used at all.
+    const id = post(csh, "2027-01-01T13:00:00.000Z", [[tw, "=HYPERLINK(\"http://evil\")"], [rd, "https://www.reddit.com/r/wikitree/comments/2/"]]);
+    const preview = await links.previewSheetLinks(id);
+    assert.equal(preview.channels.find((c) => c.label === "X")?.link, "");
+    await links.sendSheetLinks(id);
+    assert.equal(grid[1][t.col("X link")] ?? "", "");
+    assert.equal(grid[1][t.col("Reddit link")], "https://www.reddit.com/r/wikitree/comments/2/");
+    assert.equal(sheets.plainCell("=1+1"), "'=1+1", "and anything that did slip through is made plain text on its way out");
+  });
+
+  it("warns when the date is the wrong weekday for the showcase", async () => {
+    const t = tab("Cemetery Showcase", ["Post date (Fri)", "Cemetery category name"]);
+    tabs.get("Cemetery Showcase")!.push(["Sat 1/2/2027", "Odd Cemetery", ...blank(t.headers.length - 2)]);
+    const id = post(csh, "2027-01-02T15:00:00.000Z", [[fb, "https://www.facebook.com/WikiTreeOfficial/posts/8"]]);
+    const preview = await links.previewSheetLinks(id);
+    assert.match(preview.warnings[0], /Saturday.*Fridays/);
+  });
+
+  it("names the missing header and the tab, and writes nothing", async () => {
+    tabs.set("Cemetery Showcase", [["Post date (Fri)", "Cemetery category name", "Facebook link"]]);
+    const id = post(csh, "2027-01-08T13:00:00.000Z", [[fb, "https://www.facebook.com/WikiTreeOfficial/posts/9"]]);
+    await assert.rejects(links.previewSheetLinks(id), /"Cemetery Showcase" tab has no column headed "X link"/);
+    await assert.rejects(links.sendSheetLinks(id), /X link/);
+  });
+
+  it("refuses when a header appears twice, or two rows have the same date", async () => {
+    const t = tab("Cemetery Showcase", ["Post date (Fri)", "Cemetery category name"], ["Facebook link"]);
+    const id = post(csh, "2027-01-15T13:00:00.000Z", [[fb, "https://www.facebook.com/WikiTreeOfficial/posts/10"]]);
+    await assert.rejects(links.previewSheetLinks(id), /more than one column headed "Facebook link"/);
+    tab("Cemetery Showcase", ["Post date (Fri)", "Cemetery category name"]);
+    tabs.get("Cemetery Showcase")!.push(["Fri 1/15/2027", "A", ...blank(t.headers.length)], ["Fri 1/15/2027", "B", ...blank(t.headers.length)]);
+    await assert.rejects(links.previewSheetLinks(id), /2 rows for 2027-01-15/);
+  });
+
+  it("says plainly when the template has no tab, the post is unknown, or the tab does not exist", async () => {
+    const plain = post(qow, FRIDAY, [[fb, "https://www.facebook.com/WikiTreeOfficial/posts/11"]]);
+    await assert.rejects(links.previewSheetLinks(plain), /isn't connected to a tab/);
+    await assert.rejects(links.previewSheetLinks(987654), /No such post/);
+    tabs.delete("Cemetery Showcase");
+    const id = post(csh, "2027-01-22T13:00:00.000Z", [[fb, "https://www.facebook.com/WikiTreeOfficial/posts/12"]]);
+    await assert.rejects(links.previewSheetLinks(id), /no tab named "Cemetery Showcase"/);
+  });
+
+  it("explains a protected sheet and names the account to share it with", async () => {
+    const t = tab("Cemetery Showcase", ["Post date (Fri)", "Cemetery category name"]);
+    tabs.get("Cemetery Showcase")!.push(["Fri 1/29/2027", "Guarded Cemetery", ...blank(t.headers.length - 2)]);
+    const id = post(csh, "2027-01-29T13:00:00.000Z", [[fb, "https://www.facebook.com/WikiTreeOfficial/posts/13"]]);
+    denyWrites = "You are trying to edit a protected cell or object.";
+    try {
+      await assert.rejects(links.sendSheetLinks(id), (e: Error) => /protected/.test(e.message) && e.message.includes(KEY_EMAIL));
+    } finally {
+      denyWrites = null;
+    }
+    assert.equal(tabs.get("Cemetery Showcase")![1][t.col("Facebook link")] ?? "", "");
+  });
+});
+
+describe("the connection settings", () => {
+  it("asks the sheet for each tab only through a signed-in request", () => {
+    assert.ok(fake.to("/token").length >= 1);
+    assert.ok(fake.to("/token").length <= 2, "the sign-in is reused, not repeated for every call");
+  });
+});

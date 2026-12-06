@@ -63,7 +63,22 @@ export interface AppConfig {
   alertWebhook: string | null;
   /** Lets the daily brief / Claude read the digest without signing in. Optional. */
   briefToken: string | null;
+  /** The Google service account that writes post links to the Social Media Post Schedule sheet. Null when none is set up. */
+  sheets: SheetsConfig | null;
+  /** Why GOOGLE_SHEETS_SERVICE_ACCOUNT can't be used, if it was given but is wrong. The app still starts; the sheet feature explains it. */
+  sheetsProblem: string | null;
 }
+
+export interface SheetsConfig {
+  clientEmail: string;
+  privateKey: string;
+  tokenUri: string;
+  sheetId: string;
+  apiBase: string;
+}
+
+/** The Social Media Post Schedule sheet. Not a secret: it is the sheet's address, and sharing is what protects it. */
+export const DEFAULT_SHEET_ID = "1WcUfFolHwh40y7JAATXSHD9LNJrp6zPOlJsvLGmZyKo";
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -107,6 +122,34 @@ function parseBackup(env: NodeJS.ProcessEnv): BackupConfig {
 /** https everywhere, except plain http to this same computer so the automated tests can stand in for the real services. */
 const secureOrLocal = (url: string) => /^https:\/\//i.test(url) || /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(url);
 
+/**
+ * GOOGLE_SHEETS_SERVICE_ACCOUNT is the service account's JSON key file, pasted as it is or as base64 of it. A wrong value
+ * must not stop the whole app from starting, so it is reported (not thrown) and the sheet feature explains it.
+ */
+function parseSheets(env: NodeJS.ProcessEnv): { sheets: SheetsConfig | null; problem: string | null } {
+  const raw = (env.GOOGLE_SHEETS_SERVICE_ACCOUNT ?? "").trim();
+  if (!raw) return { sheets: null, problem: null };
+  const fail = (problem: string) => ({ sheets: null, problem });
+  let key: Record<string, unknown>;
+  try {
+    key = JSON.parse(raw.startsWith("{") ? raw : Buffer.from(raw, "base64").toString("utf8"));
+  } catch {
+    return fail("GOOGLE_SHEETS_SERVICE_ACCOUNT isn't the service account's key file (JSON, or base64 of it).");
+  }
+  const clientEmail = String(key?.client_email ?? "").trim();
+  const privateKey = String(key?.private_key ?? "");
+  if (!EMAIL.test(clientEmail) || !/BEGIN [A-Z ]*PRIVATE KEY/.test(privateKey)) {
+    return fail("GOOGLE_SHEETS_SERVICE_ACCOUNT is missing the key file's client_email or private_key.");
+  }
+  const tokenUri = String(key.token_uri ?? "https://oauth2.googleapis.com/token");
+  if (!secureOrLocal(tokenUri)) return fail("The service account key's token_uri must start with https://");
+  const sheetId = (env.SOCIAL_SHEET_ID ?? DEFAULT_SHEET_ID).trim();
+  if (!/^[\w-]{20,}$/.test(sheetId)) return fail("SOCIAL_SHEET_ID isn't a Google Sheets id.");
+  const apiBase = (env.SHEETS_API_BASE ?? "https://sheets.googleapis.com").trim().replace(/\/+$/, "");
+  if (!secureOrLocal(apiBase)) return fail("SHEETS_API_BASE must start with https://");
+  return { sheets: { clientEmail, privateKey, tokenUri, sheetId, apiBase }, problem: null };
+}
+
 function parseWebhook(raw: string | undefined): string | null {
   const text = (raw ?? "").trim();
   if (!text) return null;
@@ -135,6 +178,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const dataKey = parseDataKey(env.DATA_KEY);
   const backup = parseBackup(env);
   const alertWebhook = parseWebhook(env.ALERT_WEBHOOK_URL);
+  const { sheets, problem: sheetsProblem } = parseSheets(env);
 
   const brief = (env.BRIEF_TOKEN ?? "").trim();
   if (brief && brief.length < 24) throw new ConfigError("BRIEF_TOKEN must be at least 24 characters (use a long random value).");
@@ -164,6 +208,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       allowedDomain: null,
       adminEmails: [],
       briefToken: brief || null,
+      sheets,
+      sheetsProblem,
     };
   }
 
@@ -256,6 +302,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     allowedDomain,
     adminEmails,
     briefToken: brief || null,
+    sheets,
+    sheetsProblem,
   };
 }
 
