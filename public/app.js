@@ -2544,6 +2544,19 @@ async function init() {
   });
   $("wiki-close").addEventListener("click", () => $("wiki-dialog").close());
   $("sheet-close").addEventListener("click", () => $("sheet-dialog").close());
+  $("sheetlinks-check").addEventListener("click", async (e) => {
+    const button = e.currentTarget;
+    button.disabled = true;
+    $("sheetlinks-result").replaceChildren(el("span", { class: "muted" }, "Reading the sheet…"));
+    try {
+      const { tabs } = await api("/api/sheet-links/check", { method: "POST", body: {} });
+      $("sheetlinks-result").replaceChildren(...tabs.map((t) => el("div", { class: t.ok ? "ok" : "err" }, `${t.ok ? "✓" : "✗"} ${t.tab}: ${t.message}`)));
+    } catch (err) {
+      $("sheetlinks-result").replaceChildren(el("span", { class: "err" }, err.message));
+    } finally {
+      button.disabled = false;
+    }
+  });
   $("sheet-send").addEventListener("click", () => sendSheetLinks(false));
   $("sheet-addrow").addEventListener("click", () => sendSheetLinks(true));
   $("wiki-copy").addEventListener("click", () => copyToClipboard($("wiki-text").value));

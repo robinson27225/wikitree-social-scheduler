@@ -1103,6 +1103,9 @@ describe("sending links to the sheet, before the sheet is connected", () => {
     assert.equal((await call("GET", "/api/posts/abc/sheet-links")).status, 400);
     assert.equal((await call("POST", "/api/posts/abc/sheet-links", {})).status, 400);
     assert.equal((await call("POST", `/api/posts/${made.json.id}/sheet-links`, {})).status, 400, "nothing is written without a connection");
+    const checked = await call("POST", "/api/sheet-links/check", {});
+    assert.equal(checked.status, 400);
+    assert.match(checked.json.error, /isn't set up yet/);
   });
 
   it("lists the templates and tabs for Settings, and saves a choice", async () => {

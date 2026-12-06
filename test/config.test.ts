@@ -110,3 +110,35 @@ describe("the app itself", () => {
     assert.match(r.stderr, /only listen on this computer/);
   });
 });
+
+describe("the sheet's Apps Script web app", () => {
+  const url = "https://script.google.com/macros/s/AKfycbxEXAMPLE/exec";
+  const secret = "0123456789abcdef0123456789abcdef";
+
+  it("is simply off when neither value is given", () => {
+    const c = loadConfig({});
+    assert.equal(c.sheets, null);
+    assert.equal(c.sheetsProblem, null);
+  });
+
+  it("is on when both are given", () => {
+    const c = loadConfig({ SHEET_SCRIPT_URL: url, SHEET_SCRIPT_SECRET: secret });
+    assert.deepEqual(c.sheets, { url, secret });
+    assert.equal(c.sheetsProblem, null);
+  });
+
+  it("explains a half-set or wrong value without stopping the app", () => {
+    assert.match(loadConfig({ SHEET_SCRIPT_URL: url }).sheetsProblem ?? "", /SHEET_SCRIPT_SECRET/);
+    assert.match(loadConfig({ SHEET_SCRIPT_SECRET: secret }).sheetsProblem ?? "", /SHEET_SCRIPT_URL/);
+    assert.match(loadConfig({ SHEET_SCRIPT_URL: url, SHEET_SCRIPT_SECRET: "short" }).sheetsProblem ?? "", /too short/);
+    for (const bad of ["http://script.google.com/macros/s/x/exec", "https://evil.example/macros/s/x/exec", "https://script.google.com.evil.example/macros/s/x/exec", "ftp://script.google.com/macros/s/x/exec"]) {
+      const c = loadConfig({ SHEET_SCRIPT_URL: bad, SHEET_SCRIPT_SECRET: secret });
+      assert.equal(c.sheets, null, bad);
+      assert.match(c.sheetsProblem ?? "", /web app's address/, bad);
+    }
+  });
+
+  it("accepts this computer's address, for tests", () => {
+    assert.ok(loadConfig({ SHEET_SCRIPT_URL: "http://127.0.0.1:5555/macros/s/TEST/exec", SHEET_SCRIPT_SECRET: secret }).sheets);
+  });
+});

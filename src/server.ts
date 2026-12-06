@@ -42,7 +42,7 @@ import { audit, AUDIT_KEEP_DAYS, pruneAudit, recentAudit } from "./audit.ts";
 import { config } from "./config.ts";
 import { readMemory, startMemorySampler } from "./resources.ts";
 import { listColumnSettings, restoreProjectFacebookColumns, saveColumnSettings, wikiRows } from "./wiki.ts";
-import { listSheetLinkSettings, previewSheetLinks, saveSheetLinkSettings, seedSheetLinkTabs, sendSheetLinks, tabForTemplate } from "./sheet-links.ts";
+import { checkSheet, listSheetLinkSettings, previewSheetLinks, saveSheetLinkSettings, seedSheetLinkTabs, sendSheetLinks, tabForTemplate } from "./sheet-links.ts";
 import { checkWtc, listChallenges, phaseLabel, removeBuiltInGuestTags, saveWtcRows, WTC_PHASES, wtcRows, wtcTable } from "./wtc.ts";
 import { archiveInfo, checkArchivableMonth, clearMonth, collectStats, importTikTokCsv, monthBeforeLast, monthLabel, monthlyCsv, statsRows } from "./stats.ts";
 import { createTemplate, deleteTemplate, getTemplate, leftoverPlaceholders, listSkips, listTemplates, alignWikiCellsWithLivePage, seedTemplates, seedWikiSettings, setSkip, updateTemplate } from "./templates.ts";
@@ -1153,6 +1153,11 @@ app.put("/api/wiki-columns", requireAdmin, (req, res) => {
 
 app.get("/api/sheet-links/settings", requireAdmin, (_req, res) => {
   res.json(listSheetLinkSettings());
+});
+
+/** Reads each tab of the sheet (writes nothing) and says whether the headings are all there. */
+app.post("/api/sheet-links/check", requireAdmin, async (_req, res) => {
+  res.json({ tabs: await checkSheet() });
 });
 
 app.put("/api/sheet-links/settings", requireAdmin, (req, res) => {

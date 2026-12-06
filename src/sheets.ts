@@ -1,11 +1,11 @@
-import crypto from "node:crypto";
 import { config, type SheetsConfig } from "./config.ts";
 import { HttpError } from "./util.ts";
 
 /**
- * A small connection to one Google Sheet, through a service account (a robot Google account that the sheet's owner adds as
- * an Editor on that one sheet). It can read a tab, and write only the cells it is told to. Helpers for headers and dates
- * live here too, so other features that read the sheet can reuse them.
+ * A small connection to one Google Sheet, through a Google Apps Script web app that lives inside the sheet and runs as its
+ * owner. It can read a tab, and write only the cells it is told to (the script itself refuses anything but the link columns).
+ * The Scheduler holds no Google key, only the web app's address and a shared secret code. Helpers for headers and dates live
+ * here too, so other features that read the sheet can reuse them.
  */
 
 // ---------------------------------------------------------------- pure helpers (no network)
@@ -129,110 +129,78 @@ export interface CellWrite {
   value: string | number;
 }
 
-const SCOPE = "https://www.googleapis.com/auth/spreadsheets";
-const quoteTab = (tab: string) => `'${tab.replace(/'/g, "''")}'`;
-
-interface Token {
-  value: string;
-  expiresAt: number;
+interface ScriptReply {
+  ok?: boolean;
+  error?: string;
+  message?: string;
+  values?: unknown[][];
+  written?: number;
 }
 
 export class SheetsClient {
-  private token: Token | null = null;
   private readonly cfg: SheetsConfig;
 
   constructor(cfg: SheetsConfig) {
     this.cfg = cfg;
   }
 
-  get email() {
-    return this.cfg.clientEmail;
-  }
-
-  private async accessToken(): Promise<string> {
-    if (this.token && this.token.expiresAt > Date.now() + 60_000) return this.token.value;
-    const now = Math.floor(Date.now() / 1000);
-    const b64 = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
-    const unsigned = `${b64({ alg: "RS256", typ: "JWT" })}.${b64({ iss: this.cfg.clientEmail, scope: SCOPE, aud: this.cfg.tokenUri, iat: now, exp: now + 3600 })}`;
-    let signature: string;
-    try {
-      signature = crypto.sign("RSA-SHA256", Buffer.from(unsigned), this.cfg.privateKey).toString("base64url");
-    } catch {
-      throw new HttpError(502, "The Scheduler's Google key couldn't be read. Make a new key for the service account and set it again.");
-    }
+  /** Asks the web app to do one thing. The secret travels in the body, never in the address (addresses end up in logs). */
+  private async call(payload: Record<string, unknown>, timeoutMs: number): Promise<ScriptReply> {
     let res: Response;
     try {
-      res = await fetch(this.cfg.tokenUri, {
+      res = await fetch(this.cfg.url, {
         method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: `${unsigned}.${signature}` }),
-        signal: AbortSignal.timeout(20_000),
+        // text/plain keeps Google from treating it as a form; the body is JSON all the same.
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({ secret: this.cfg.secret, ...payload }),
+        redirect: "follow",
+        signal: AbortSignal.timeout(timeoutMs),
       });
     } catch {
-      throw new HttpError(502, "Couldn't reach Google to sign in to the sheet. Try again in a minute.");
+      throw new HttpError(502, "Couldn't reach the sheet's web app. Try again in a minute.");
     }
-    const body = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; error?: string };
-    if (!res.ok || !body.access_token) {
-      throw new HttpError(502, `Google didn't accept the Scheduler's sheet key (${body.error ?? res.status}). The key may have been deleted or turned off: make a new one and set it again.`);
-    }
-    this.token = { value: body.access_token, expiresAt: Date.now() + Number(body.expires_in ?? 3600) * 1000 };
-    return this.token.value;
-  }
-
-  private async call<T>(method: string, route: string, body?: unknown, tab?: string): Promise<T> {
-    const token = await this.accessToken();
-    let res: Response;
+    const raw = await res.text();
+    let reply: ScriptReply;
     try {
-      res = await fetch(`${this.cfg.apiBase}/v4/spreadsheets/${this.cfg.sheetId}${route}`, {
-        method,
-        headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(30_000),
-      });
+      reply = JSON.parse(raw) as ScriptReply;
     } catch {
-      throw new HttpError(502, "Couldn't reach Google Sheets. Try again in a minute.");
+      // A web app that isn't open to "Anyone", or that has been deleted or hit an error, answers with a Google web page.
+      throw new HttpError(
+        502,
+        /sign in|accounts\.google|ServiceLogin/i.test(raw)
+          ? "Google sent a sign-in page instead of an answer. Deploy the web app again with Execute as: Me and Who has access: Anyone, and use its new address."
+          : "The sheet's web app didn't answer properly. Check that it is deployed, and that SHEET_SCRIPT_URL is its current /exec address.",
+      );
     }
-    const json = (await res.json().catch(() => ({}))) as { error?: { message?: string; status?: string } } & T;
-    if (!res.ok) throw this.explain(res.status, json?.error?.message ?? "", tab);
-    return json;
+    if (reply.ok !== true) throw this.explain(reply);
+    return reply;
   }
 
-  /** Google's complaints, said plainly. */
-  private explain(status: number, message: string, tab?: string): HttpError {
-    if (status === 429) return new HttpError(502, "Google asked the Scheduler to slow down. Try again in a minute.");
-    if (status === 404) return new HttpError(502, `Google couldn't find the sheet. Check that SOCIAL_SHEET_ID is the Social Media Post Schedule and that ${this.cfg.clientEmail} has been added to it.`);
-    if (status === 400 && /unable to parse range|not found/i.test(message)) {
-      return new HttpError(502, `The sheet has no tab named "${tab ?? "that"}". Check the tab's name, or the Sheet links setting.`);
+  /** The web app's own complaints, said plainly. */
+  private explain(reply: ScriptReply): HttpError {
+    switch (reply.error) {
+      case "bad_secret":
+        return new HttpError(502, "The sheet's web app refused the secret code. The code in the Scheduler (SHEET_SCRIPT_SECRET) must match the one saved in the script's properties.");
+      case "no_tab":
+        return new HttpError(502, reply.message || "The sheet has no tab of that name. Check the tab's name, or the Sheet links setting.");
+      case "busy":
+        return new HttpError(502, "The sheet is busy with another update. Try again in a moment.");
+      default:
+        return new HttpError(502, `The sheet's web app said no${reply.message ? `: ${String(reply.message).slice(0, 200)}` : ""}.`);
     }
-    if (status === 403) {
-      if (/protected/i.test(message)) return new HttpError(502, `Those cells are protected. Ask the sheet's owner to let ${this.cfg.clientEmail} edit them.`);
-      if (/has not been used|is disabled|SERVICE_DISABLED/i.test(message)) {
-        return new HttpError(502, "The Google Sheets API isn't turned on for the Scheduler's Google Cloud project. Turn it on in the Google Cloud console (APIs and services), then try again.");
-      }
-      return new HttpError(502, `Google says the Scheduler isn't allowed to edit the sheet. Share the sheet with ${this.cfg.clientEmail} as an Editor.`);
-    }
-    return new HttpError(502, `Google Sheets said no (${status}${message ? `: ${message.slice(0, 160)}` : ""}).`);
   }
 
-  /** Every row of a tab, as the sheet holds them (numbers stay numbers, dates come as date serials). */
+  /** Every row of a tab, as the sheet holds them (numbers stay numbers; the web app sends a date as the number yyyymmdd). */
   async readTab(tab: string): Promise<unknown[][]> {
-    const range = encodeURIComponent(quoteTab(tab));
-    const data = await this.call<{ values?: unknown[][] }>("GET", `/values/${range}?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=SERIAL_NUMBER`, undefined, tab);
-    return data.values ?? [];
+    const reply = await this.call({ action: "read", tab }, 30_000);
+    return Array.isArray(reply.values) ? reply.values : [];
   }
 
-  /** Writes exactly these cells, as plain values (nothing is run as a formula), in one request: all of them or none. */
+  /** Writes exactly these cells, as plain text or numbers (nothing is run as a formula): all of them or none. */
   async writeCells(tab: string, cells: CellWrite[]): Promise<void> {
     if (cells.length === 0) return;
-    await this.call(
-      "POST",
-      "/values:batchUpdate",
-      {
-        valueInputOption: "RAW",
-        data: cells.map((c) => ({ range: `${quoteTab(tab)}!${colLetter(c.col)}${c.row}`, values: [[typeof c.value === "string" ? plainCell(c.value) : c.value]] })),
-      },
-      tab,
-    );
+    const reply = await this.call({ action: "write", tab, cells: cells.map((c) => ({ row: c.row, col: c.col, value: typeof c.value === "string" ? plainCell(c.value) : c.value })) }, 60_000);
+    if (reply.written !== cells.length) throw new HttpError(502, "The sheet's web app didn't confirm every cell. Check the sheet before trying again.");
   }
 }
 
@@ -242,7 +210,7 @@ let shared: SheetsClient | null = null;
 export function sheetsClient(): SheetsClient {
   if (config.sheetsProblem) throw new HttpError(400, `The sheet connection isn't working: ${config.sheetsProblem}`);
   if (!config.sheets) {
-    throw new HttpError(400, "The sheet connection isn't set up yet. An administrator needs to add the Google service account key (see 'Send links to the sheet' in docs/HANDOVER.md).");
+    throw new HttpError(400, "The sheet connection isn't set up yet. An administrator needs to add the sheet's web app address and secret code (see 'Send links to the sheet' in docs/HANDOVER.md).");
   }
   shared ??= new SheetsClient(config.sheets);
   return shared;

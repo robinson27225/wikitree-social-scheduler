@@ -74,10 +74,10 @@ export function listSheetLinkSettings() {
   };
 }
 
-export function connectionState(): { ok: boolean; email: string | null; message: string } {
-  if (config.sheetsProblem) return { ok: false, email: null, message: `Not working: ${config.sheetsProblem}` };
-  if (!config.sheets) return { ok: false, email: null, message: "Not set up yet: no Google service account key has been added." };
-  return { ok: true, email: config.sheets.clientEmail, message: `Connected as ${config.sheets.clientEmail}. The sheet must be shared with this address as an Editor.` };
+export function connectionState(): { ok: boolean; message: string } {
+  if (config.sheetsProblem) return { ok: false, message: `Not working: ${config.sheetsProblem}` };
+  if (!config.sheets) return { ok: false, message: "Not set up yet: the sheet's web app address and secret code haven't been added." };
+  return { ok: true, message: "Set up: the Scheduler will ask the sheet's web app to read and write. (This doesn't test the connection; the preview does.)" };
 }
 
 export function saveSheetLinkSettings(input: unknown): void {
@@ -115,6 +115,24 @@ export function seedSheetLinkTabs(): number {
   }
   if (added) setJsonSetting(MAP_SETTING, map);
   return added;
+}
+
+/** Reads each tab (never writes) and says whether it has every heading the feature needs. For the "Check the sheet" button. */
+export async function checkSheet(): Promise<{ tab: string; ok: boolean; message: string }[]> {
+  const client = sheetsClient();
+  const results: { tab: string; ok: boolean; message: string }[] = [];
+  for (const info of SHOWCASE_TABS) {
+    try {
+      const grid = await client.readTab(info.tab);
+      const found = findColumns(grid[0] ?? [], [info.dateHeader, ...LINK_COLUMNS.map((c) => c.header), UPDATED_HEADER]);
+      if (found.missing.length) results.push({ tab: info.tab, ok: false, message: `No column headed "${found.missing.join('", "')}" in row 1.` });
+      else if (found.repeated.length) results.push({ tab: info.tab, ok: false, message: `More than one column headed "${found.repeated.join('", "')}".` });
+      else results.push({ tab: info.tab, ok: true, message: `All headings found. ${Math.max(0, grid.length - 1)} row${grid.length === 2 ? "" : "s"} below them.` });
+    } catch (e) {
+      results.push({ tab: info.tab, ok: false, message: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  return results;
 }
 
 // ---------------------------------------------------------------- the links of one post

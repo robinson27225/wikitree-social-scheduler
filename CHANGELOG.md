@@ -12,8 +12,9 @@ The version is shown in the app's header, so you can tell which copy is live. Ne
 - A cell stays empty where a post did not go (no placeholder). An empty value never replaces a link already in the sheet, and a different existing link is replaced only if you tick **Replace it**. Sending twice changes nothing.
 - WikiTree's own Facebook Page's link is used when a post also went to a project or event Page; a project Page's link is used when it is the only one.
 - New **Settings > Sheet links** card (administrators): which tab each template sends to. One Name Tuesday, One Place Wednesday and Project Showcase are set up on first start; Cemetery Showcase is chosen once that template exists.
-- The Scheduler signs in to Google as a service account. Its key is the Fly secret `GOOGLE_SHEETS_SERVICE_ACCOUNT` (setup in `docs/HANDOVER.md`). Without it the button explains what is missing; a wrong value never stops the app starting.
-- Tested against a stand-in for Google (never the real sheet): all four date styles, no matching row, missing and repeated headings, empty values never overwriting, differing links asking first, formula-looking text, hand-posted channels with no link, project versus main Facebook Page, adding a row, a protected sheet.
+- The Scheduler talks to the sheet through a Google Apps Script web app inside it (code in `docs/sheet-links-apps-script.gs`), so it holds no Google key: only the Fly secrets `SHEET_SCRIPT_URL` and `SHEET_SCRIPT_SECRET` (setup in `docs/HANDOVER.md`). The script refuses any column except the link columns, any tab but the four showcase tabs, empty values, formula-looking text and a wrong secret, and writes all of a request's cells or none. Without the secrets the button explains what is missing; a wrong value never stops the app starting.
+- Settings > Sheet links has **Check the sheet**, which reads each tab and checks its headings without writing.
+- Tested by running the real script code over a sheet held in memory (never the real sheet): all four date styles, no matching row, missing and repeated headings, empty values never overwriting, differing links asking first, formula-looking text, hand-posted channels with no link, project versus main Facebook Page, adding a row, a wrong secret, a sign-in page instead of an answer, and every refusal the script makes.
 
 ## 1.3.4
 

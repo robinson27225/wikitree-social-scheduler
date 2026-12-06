@@ -72,22 +72,31 @@ Tokens made from a person's own Facebook login can stop working if that person l
 
 ### Send links to the sheet (set up once)
 
-The Scheduler writes to the sheet through a Google "service account": a robot Google account that you add to the sheet as an Editor. Its key lives only in a Fly secret.
+The Scheduler writes to the sheet through a small Google Apps Script web app that lives inside the sheet and runs as you. The Scheduler holds no Google key, only the web app's address and a secret code. The script itself refuses anything except the link columns, so even a mistake in the Scheduler can't change the rest of the sheet. The script's code is in `docs/sheet-links-apps-script.gs`.
 
-1. In the Google Cloud console (a project of your own is fine), turn on the **Google Sheets API** (APIs and services, Library).
-2. Create a **service account** (IAM and admin, Service accounts, Create). No roles are needed. Open it, **Keys**, **Add key**, **Create new key**, **JSON**. A `.json` file downloads. Copy the account's email address (it ends `.iam.gserviceaccount.com`).
-3. Open the Social Media Post Schedule sheet, **Share**, paste that email address, give it **Editor**. Turn off "Notify people". That is the only sheet it can see.
-4. In your own terminal (not in chat), set the secret from the downloaded file, then delete the file:
+1. Open the Social Media Post Schedule sheet, then **Extensions > Apps Script**. Delete the starter code, paste in the whole of `docs/sheet-links-apps-script.gs`, and save.
+2. Make the secret code without showing it. In your own terminal:
 
    ```
-   fly secrets set -a wikitree-social-scheduler GOOGLE_SHEETS_SERVICE_ACCOUNT="$(base64 < ~/Downloads/YOUR-KEY-FILE.json | tr -d '\n')"
-   rm ~/Downloads/YOUR-KEY-FILE.json
+   openssl rand -hex 32 | pbcopy
    ```
 
-   The app restarts. **Settings > Sheet links** then says "Connected as ..." with the robot's email address.
-5. In **Settings > Sheet links** (administrators), choose which tab each template sends to. One Name Tuesday, One Place Wednesday and Project Showcase are set up already. When the Cemetery Showcase template exists, pick **Cemetery Showcase (CSH)** for it.
+   In the Apps Script editor open **Project Settings** (the gear), **Script properties**, **Add script property**: name `SECRET`, value: paste, then save.
+3. **Deploy > New deployment**, type **Web app**. Set **Execute as: Me** and **Who has access: Anyone** (anyone with the address still needs the secret code, and the script only writes the link columns). Deploy, approve the permissions (Google warns about an unverified app because it is your own script), and copy the **Web app URL** (it ends `/exec`).
+4. In your own terminal, set both values as Fly secrets (the secret comes straight from the clipboard), then clear the clipboard:
 
-If the sheet is ever copied, set `SOCIAL_SHEET_ID` (a Fly secret or in `fly.toml`) to the new sheet's id. If a key is lost or leaked, delete it in the Google Cloud console and make a new one. Messages in the dialog say plainly what is wrong (missing heading, protected cells, sheet not shared with the robot, Sheets API not turned on).
+   ```
+   fly secrets set -a wikitree-social-scheduler SHEET_SCRIPT_SECRET="$(pbpaste)" SHEET_SCRIPT_URL="PASTE-THE-WEB-APP-URL-HERE"
+   ```
+
+   ```
+   pbcopy < /dev/null
+   ```
+
+   The app restarts.
+5. In **Settings > Sheet links** (administrators) press **Check the sheet**. It reads each tab, writes nothing, and says whether every heading is there. Then choose which tab each template sends to. One Name Tuesday, One Place Wednesday and Project Showcase are set up already. When the Cemetery Showcase template exists, pick **Cemetery Showcase (CSH)** for it.
+
+Changing the script later: **Deploy > Manage deployments**, the pencil, **Version: New version**, **Deploy**. The address stays the same. A brand new deployment gives a new address, so then set `SHEET_SCRIPT_URL` again. To change the secret code, change the `SECRET` property and the Fly secret together. If the secret is ever exposed, change both. Messages in the dialog say plainly what is wrong (missing heading, the secret doesn't match, the web app isn't open to "Anyone", the tab is missing).
 
 ### Who can get in if the administrators are all away
 

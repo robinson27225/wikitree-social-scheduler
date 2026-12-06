@@ -63,22 +63,18 @@ export interface AppConfig {
   alertWebhook: string | null;
   /** Lets the daily brief / Claude read the digest without signing in. Optional. */
   briefToken: string | null;
-  /** The Google service account that writes post links to the Social Media Post Schedule sheet. Null when none is set up. */
+  /** The Google Apps Script web app that reads and writes the Social Media Post Schedule sheet. Null when none is set up. */
   sheets: SheetsConfig | null;
-  /** Why GOOGLE_SHEETS_SERVICE_ACCOUNT can't be used, if it was given but is wrong. The app still starts; the sheet feature explains it. */
+  /** Why SHEET_SCRIPT_URL / SHEET_SCRIPT_SECRET can't be used, if they were given but are wrong. The app still starts; the sheet feature explains it. */
   sheetsProblem: string | null;
 }
 
 export interface SheetsConfig {
-  clientEmail: string;
-  privateKey: string;
-  tokenUri: string;
-  sheetId: string;
-  apiBase: string;
+  /** The web app's address (script.google.com/macros/s/.../exec). */
+  url: string;
+  /** The shared secret code the web app checks. Sent in the request body, never in the address. */
+  secret: string;
 }
-
-/** The Social Media Post Schedule sheet. Not a secret: it is the sheet's address, and sharing is what protects it. */
-export const DEFAULT_SHEET_ID = "1WcUfFolHwh40y7JAATXSHD9LNJrp6zPOlJsvLGmZyKo";
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -123,31 +119,23 @@ function parseBackup(env: NodeJS.ProcessEnv): BackupConfig {
 const secureOrLocal = (url: string) => /^https:\/\//i.test(url) || /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(url);
 
 /**
- * GOOGLE_SHEETS_SERVICE_ACCOUNT is the service account's JSON key file, pasted as it is or as base64 of it. A wrong value
- * must not stop the whole app from starting, so it is reported (not thrown) and the sheet feature explains it.
+ * SHEET_SCRIPT_URL and SHEET_SCRIPT_SECRET point at the Google Apps Script web app that sits inside the Social Media Post
+ * Schedule sheet. A wrong value must not stop the whole app from starting, so it is reported (not thrown) and the sheet
+ * feature explains it.
  */
 function parseSheets(env: NodeJS.ProcessEnv): { sheets: SheetsConfig | null; problem: string | null } {
-  const raw = (env.GOOGLE_SHEETS_SERVICE_ACCOUNT ?? "").trim();
-  if (!raw) return { sheets: null, problem: null };
+  const url = (env.SHEET_SCRIPT_URL ?? "").trim();
+  const secret = (env.SHEET_SCRIPT_SECRET ?? "").trim();
+  if (!url && !secret) return { sheets: null, problem: null };
   const fail = (problem: string) => ({ sheets: null, problem });
-  let key: Record<string, unknown>;
-  try {
-    key = JSON.parse(raw.startsWith("{") ? raw : Buffer.from(raw, "base64").toString("utf8"));
-  } catch {
-    return fail("GOOGLE_SHEETS_SERVICE_ACCOUNT isn't the service account's key file (JSON, or base64 of it).");
-  }
-  const clientEmail = String(key?.client_email ?? "").trim();
-  const privateKey = String(key?.private_key ?? "");
-  if (!EMAIL.test(clientEmail) || !/BEGIN [A-Z ]*PRIVATE KEY/.test(privateKey)) {
-    return fail("GOOGLE_SHEETS_SERVICE_ACCOUNT is missing the key file's client_email or private_key.");
-  }
-  const tokenUri = String(key.token_uri ?? "https://oauth2.googleapis.com/token");
-  if (!secureOrLocal(tokenUri)) return fail("The service account key's token_uri must start with https://");
-  const sheetId = (env.SOCIAL_SHEET_ID ?? DEFAULT_SHEET_ID).trim();
-  if (!/^[\w-]{20,}$/.test(sheetId)) return fail("SOCIAL_SHEET_ID isn't a Google Sheets id.");
-  const apiBase = (env.SHEETS_API_BASE ?? "https://sheets.googleapis.com").trim().replace(/\/+$/, "");
-  if (!secureOrLocal(apiBase)) return fail("SHEETS_API_BASE must start with https://");
-  return { sheets: { clientEmail, privateKey, tokenUri, sheetId, apiBase }, problem: null };
+  if (!url) return fail("SHEET_SCRIPT_SECRET is set but SHEET_SCRIPT_URL is not.");
+  if (!secret) return fail("SHEET_SCRIPT_URL is set but SHEET_SCRIPT_SECRET is not.");
+  // The secret goes to this address, so it may only be Google's Apps Script address (or this computer, for tests).
+  const googleScript = /^https:\/\/script\.google\.com\/(macros|a)\/[^\s]+$/i.test(url);
+  const local = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(url);
+  if (!googleScript && !local) return fail("SHEET_SCRIPT_URL must be the web app's address, starting https://script.google.com/macros/s/ and ending /exec.");
+  if (secret.length < 24) return fail("SHEET_SCRIPT_SECRET is too short. Use a long random code (at least 24 characters).");
+  return { sheets: { url, secret }, problem: null };
 }
 
 function parseWebhook(raw: string | undefined): string | null {

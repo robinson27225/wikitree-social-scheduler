@@ -1,68 +1,23 @@
 import assert from "node:assert/strict";
-import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
-import { startFake, type Fake, type Reply, type Req } from "./fake.ts";
+import { newFakeSheet, SCRIPT_SECRET, startFakeSheetScript } from "./fake-sheet-script.ts";
 
 /**
- * "Send links to the sheet", against a stand-in Google (a token endpoint and a few tabs held in memory). Nothing here ever
- * talks to the real sheet.
+ * "Send links to the sheet", against the real Apps Script code running over a sheet held in memory (see
+ * fake-sheet-script.ts). Nothing here ever talks to the real sheet.
  */
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sheet-links-test-"));
 process.env.SOCIAL_SCHEDULER_DATA = dir;
 
-// ---- the stand-in Google
-type Grid = unknown[][];
-const tabs = new Map<string, Grid>();
-let denyWrites: string | null = null;
-
-const colIndex = (letters: string) => [...letters].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
-
-function handle(req: Req): Reply {
-  if (req.path === "/token") {
-    const assertion = req.form().get("assertion") ?? "";
-    assert.equal(assertion.split(".").length, 3, "a signed sign-in request");
-    return { json: { access_token: "test-token", expires_in: 3600 } };
-  }
-  assert.equal(req.headers.authorization, "Bearer test-token");
-  const m = /^\/v4\/spreadsheets\/[\w-]+(\/.*)$/.exec(req.path);
-  if (!m) return { status: 404, json: { error: { message: "no" } } };
-  if (req.method === "GET" && m[1].startsWith("/values/")) {
-    const range = decodeURIComponent(m[1].slice("/values/".length));
-    const name = /^'(.*)'$/.exec(range)?.[1].replace(/''/g, "'");
-    const grid = name === undefined ? undefined : tabs.get(name);
-    if (!grid) return { status: 400, json: { error: { message: `Unable to parse range: ${range}` } } };
-    return { json: { range, values: grid.map((r) => [...r]) } };
-  }
-  if (req.method === "POST" && m[1] === "/values:batchUpdate") {
-    if (denyWrites) return { status: 403, json: { error: { message: denyWrites } } };
-    const body = req.json<{ valueInputOption: string; data: { range: string; values: unknown[][] }[] }>();
-    assert.equal(body.valueInputOption, "RAW", "values are written as plain text, never as formulas");
-    for (const d of body.data) {
-      const r = /^'(.*)'!([A-Z]+)(\d+)$/.exec(d.range)!;
-      const grid = tabs.get(r[1].replace(/''/g, "'"))!;
-      const row = Number(r[3]) - 1;
-      while (grid.length <= row) grid.push([]);
-      grid[row][colIndex(r[2])] = d.values[0][0];
-    }
-    return { json: { totalUpdatedCells: body.data.length } };
-  }
-  return { status: 404, json: { error: { message: "unknown" } } };
-}
-
-const { privateKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
-const KEY_EMAIL = "scheduler-robot@wikitree-test.iam.gserviceaccount.com";
-let fake: Fake;
-fake = await startFake(handle);
-process.env.GOOGLE_SHEETS_SERVICE_ACCOUNT = JSON.stringify({
-  client_email: KEY_EMAIL,
-  private_key: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
-  token_uri: `${fake.base}/token`,
-});
-process.env.SHEETS_API_BASE = fake.base;
+const fakeSheet = newFakeSheet();
+const tabs = fakeSheet.tabs;
+const { fake, url } = await startFakeSheetScript(fakeSheet);
+process.env.SHEET_SCRIPT_URL = url;
+process.env.SHEET_SCRIPT_SECRET = SCRIPT_SECRET;
 
 const sheets = await import("../src/sheets.ts");
 const links = await import("../src/sheet-links.ts");
@@ -229,7 +184,7 @@ describe("the preview and the send", () => {
     assert.deepEqual(preview.noLink, ["X"]);
     assert.equal(preview.canSend, true);
     assert.ok(grid[2].slice(t.col("Facebook link")).every((c) => c === ""), "previewing wrote nothing");
-    assert.equal(fake.to("/v4/spreadsheets").filter((r) => r.method === "POST").length, 0, "a preview never writes");
+    assert.equal(fakeSheet.calls.filter((c) => c.action === "write").length, 0, "a preview never writes");
 
     const result = await links.sendSheetLinks(id, { now: new Date("2026-12-11T13:20:00Z") });
     assert.equal(result.row, 3);
@@ -252,12 +207,12 @@ describe("the preview and the send", () => {
   it("sending again changes nothing and does not stamp the time again", async () => {
     const id = firstId;
     const before = JSON.stringify(tabs.get("Cemetery Showcase"));
-    const calls = fake.requests.length;
+    const writesBefore = fakeSheet.calls.filter((c) => c.action === "write").length;
     const again = await links.sendSheetLinks(id, { now: new Date("2026-12-11T15:00:00Z") });
     assert.equal(again.written.length, 0);
     assert.ok(again.unchanged.includes("Facebook"));
     assert.equal(JSON.stringify(tabs.get("Cemetery Showcase")), before);
-    assert.equal(fake.requests.slice(calls).filter((r) => r.method === "POST").length, 0);
+    assert.equal(fakeSheet.calls.filter((c) => c.action === "write").length, writesBefore, "no write request was made");
     const preview = await links.previewSheetLinks(id);
     assert.equal(preview.canSend, false);
   });
@@ -409,23 +364,82 @@ describe("the preview and the send", () => {
     await assert.rejects(links.previewSheetLinks(id), /no tab named "Cemetery Showcase"/);
   });
 
-  it("explains a protected sheet and names the account to share it with", async () => {
+  it("reads the sheet again at send time, so a heading changed after the preview stops the send", async () => {
     const t = tab("Cemetery Showcase", ["Post date (Fri)", "Cemetery category name"]);
     tabs.get("Cemetery Showcase")!.push(["Fri 1/29/2027", "Guarded Cemetery", ...blank(t.headers.length - 2)]);
     const id = post(csh, "2027-01-29T13:00:00.000Z", [[fb, "https://www.facebook.com/WikiTreeOfficial/posts/13"]]);
-    denyWrites = "You are trying to edit a protected cell or object.";
-    try {
-      await assert.rejects(links.sendSheetLinks(id), (e: Error) => /protected/.test(e.message) && e.message.includes(KEY_EMAIL));
-    } finally {
-      denyWrites = null;
-    }
-    assert.equal(tabs.get("Cemetery Showcase")![1][t.col("Facebook link")] ?? "", "");
+    // Someone renames the "Facebook link" column between the preview and the send.
+    const original = tabs.get("Cemetery Showcase")![0].slice();
+    const grid = tabs.get("Cemetery Showcase")!;
+    await links.previewSheetLinks(id);
+    grid[0][t.col("Facebook link")] = "Facebook (old)";
+    await assert.rejects(links.sendSheetLinks(id), /Facebook link/);
+    grid[0] = original;
+    assert.equal(grid[1][t.col("Facebook link")] ?? "", "");
   });
 });
 
-describe("the connection settings", () => {
-  it("asks the sheet for each tab only through a signed-in request", () => {
-    assert.ok(fake.to("/token").length >= 1);
-    assert.ok(fake.to("/token").length <= 2, "the sign-in is reused, not repeated for every call");
+describe("checking the sheet", () => {
+  it("reads every tab and reports which headings are missing, without writing", async () => {
+    tab("Cemetery Showcase", ["Post date (Fri)", "Cemetery category name"]);
+    tab("ONS Showcase", ["ONS", "Date of Post", "GOONS?", "ONS"]);
+    tabs.set("Project Showcase", [["Type", "Project", "Post Week", "Facebook link"]]);
+    tabs.delete("OPS Showcase");
+    const writesBefore = fakeSheet.calls.filter((c) => c.action === "write").length;
+    const result = await links.checkSheet();
+    assert.deepEqual(result.map((r) => [r.tab, r.ok]), [["Cemetery Showcase", true], ["ONS Showcase", true], ["Project Showcase", false], ["OPS Showcase", false]]);
+    assert.match(result[2].message, /No column headed "X link"/);
+    assert.match(result[3].message, /no tab named "OPS Showcase"|has no tab/);
+    assert.equal(fakeSheet.calls.filter((c) => c.action === "write").length, writesBefore);
+  });
+});
+
+describe("the connection when the web app misbehaves", () => {
+  it("explains a wrong secret, a sign-in page and a page that isn't the script", async () => {
+    const { SheetsClient } = sheets;
+    const { fake: wrongSecret, url: wrongUrl } = await startFakeSheetScript(fakeSheet, { secret: "a-different-secret-code-0123456789" });
+    const bad = new SheetsClient({ url: wrongUrl, secret: SCRIPT_SECRET });
+    await assert.rejects(bad.readTab("Cemetery Showcase"), /refused the secret code/);
+    wrongSecret.close();
+
+    const { startFake } = await import("./fake.ts");
+    const signIn = await startFake(() => ({ raw: "<html><title>Sign in - Google Accounts</title></html>", headers: { "Content-Type": "text/html" } }));
+    await assert.rejects(new SheetsClient({ url: `${signIn.base}/x`, secret: SCRIPT_SECRET }).readTab("Cemetery Showcase"), /sign-in page.*Anyone/);
+    signIn.close();
+
+    const other = await startFake(() => ({ raw: "<html>Oops</html>" }));
+    await assert.rejects(new SheetsClient({ url: `${other.base}/x`, secret: SCRIPT_SECRET }).readTab("Cemetery Showcase"), /didn't answer properly/);
+    other.close();
+
+    const down = await startFake(() => ({ raw: "" }));
+    const base = down.base;
+    down.close();
+    await assert.rejects(new SheetsClient({ url: `${base}/x`, secret: SCRIPT_SECRET }).readTab("Cemetery Showcase"), /Couldn't reach/);
+  });
+
+  it("says the tab is missing when the sheet has no such tab", async () => {
+    tabs.delete("Cemetery Showcase");
+    const id = post(csh, "2027-02-05T13:00:00.000Z", [[fb, "https://www.facebook.com/WikiTreeOfficial/posts/20"]]);
+    await assert.rejects(links.previewSheetLinks(id), /no tab named "Cemetery Showcase"/);
+  });
+});
+
+describe("the connection", () => {
+  it("only ever sends the secret in the request body, never in the address", () => {
+    assert.ok(fake.requests.length > 0);
+    for (const r of fake.requests) {
+      assert.ok(!r.url.includes(SCRIPT_SECRET), "the secret is not in the address");
+      assert.equal(r.method, "POST");
+    }
+  });
+
+  it("only ever asks the script to read or write", () => {
+    assert.ok(fakeSheet.calls.every((c) => c.action === "read" || c.action === "write"));
+  });
+
+  it("keeps typed dates and links as text in the sheet", () => {
+    const formats = [...fakeSheet.formats.values()];
+    assert.ok(formats.length > 0);
+    assert.ok(formats.every((f) => f === "@"));
   });
 });

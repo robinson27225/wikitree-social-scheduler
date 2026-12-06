@@ -328,6 +328,11 @@
             <p class="muted small">After a showcase post has gone out, <strong>Send links to the sheet</strong> (in the Queue) writes its links into that day's row of the Social Media Post Schedule sheet, for the G2G post page to use. Choose which tab of the sheet each kind of post goes to. Posts from a template left on "not sent" don't show the button.</p>
             <p id="sheetlinks-state" class="small"></p>
             <div id="sheetlinks-map" class="sheetlinks-map"></div>
+            <div class="row">
+              <button id="sheetlinks-check" type="button">Check the sheet</button>
+              <span class="muted small">Reads each tab and checks its headings. It writes nothing.</span>
+            </div>
+            <div id="sheetlinks-result" class="small"></div>
           </div>
 
           <div class="card admin-only" hidden>
