@@ -75,26 +75,31 @@ Tokens made from a person's own Facebook login can stop working if that person l
 The Scheduler writes to the sheet through a small Google Apps Script web app that lives inside the sheet and runs as you. The Scheduler holds no Google key, only the web app's address and a secret code. The script itself refuses anything except the link columns, so even a mistake in the Scheduler can't change the rest of the sheet. The script's code is in `docs/sheet-links-apps-script.gs`.
 
 1. Open the Social Media Post Schedule sheet, then **Extensions > Apps Script**. Delete the starter code, paste in the whole of `docs/sheet-links-apps-script.gs`, and save.
-2. Make the secret code without showing it. In your own terminal:
+2. **Deploy > New deployment**, type **Web app**. Set **Execute as: Me** and **Who has access: Anyone** (anyone with the address still needs the secret code, and the script only writes the link columns). Deploy, approve the permissions (Google warns about an unverified app because it is your own script), and copy the **Web app URL** (it ends `/exec`).
+3. In your own terminal, set the address as a Fly secret (paste the URL in place of the placeholder):
 
    ```
-   openssl rand -hex 32 | pbcopy
+   fly secrets set -a wikitree-social-scheduler SHEET_SCRIPT_URL="PASTE-THE-WEB-APP-URL-HERE"
    ```
 
-   In the Apps Script editor open **Project Settings** (the gear), **Script properties**, **Add script property**: name `SECRET`, value: paste, then save.
-3. **Deploy > New deployment**, type **Web app**. Set **Execute as: Me** and **Who has access: Anyone** (anyone with the address still needs the secret code, and the script only writes the link columns). Deploy, approve the permissions (Google warns about an unverified app because it is your own script), and copy the **Web app URL** (it ends `/exec`).
-4. In your own terminal, set both values as Fly secrets (the secret comes straight from the clipboard), then clear the clipboard:
+4. Make the secret code without showing it. The terminal prints nothing, and that is correct:
 
    ```
-   fly secrets set -a wikitree-social-scheduler SHEET_SCRIPT_SECRET="$(pbpaste)" SHEET_SCRIPT_URL="PASTE-THE-WEB-APP-URL-HERE"
+   openssl rand -hex 32 | tr -d '\n' | pbcopy
+   ```
+
+   In the Apps Script editor open **Project Settings** (the gear), **Script properties**, **Add script property**: name `SECRET` (capitals), value: paste, then save.
+5. Without copying anything else (anything copied replaces the code), send the same code to Fly, then clear the clipboard:
+
+   ```
+   fly secrets set -a wikitree-social-scheduler SHEET_SCRIPT_SECRET="$(pbpaste)"
    ```
 
    ```
    pbcopy < /dev/null
    ```
 
-   The app restarts.
-5. In **Settings > Sheet links** (administrators) press **Check the sheet**. It reads each tab, writes nothing, and says whether every heading is there. Then choose which tab each template sends to. One Name Tuesday, One Place Wednesday and Project Showcase are set up already. When the Cemetery Showcase template exists, pick **Cemetery Showcase (CSH)** for it.
+6. In **Settings > Sheet links** (administrators) wait for the restart, then press **Check the sheet**. It reads each tab, writes nothing, and says whether every heading is there. "Refused the secret code" means the two codes differ: repeat steps 4 and 5. Then choose which tab each template sends to. One Name Tuesday, One Place Wednesday and Project Showcase are set up already. When the Cemetery Showcase template exists, pick **Cemetery Showcase (CSH)** for it.
 
 Changing the script later: **Deploy > Manage deployments**, the pencil, **Version: New version**, **Deploy**. The address stays the same. A brand new deployment gives a new address, so then set `SHEET_SCRIPT_URL` again. To change the secret code, change the `SECRET` property and the Fly secret together. If the secret is ever exposed, change both. Messages in the dialog say plainly what is wrong (missing heading, the secret doesn't match, the web app isn't open to "Anyone", the tab is missing).
 
