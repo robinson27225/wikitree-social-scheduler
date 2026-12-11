@@ -2,6 +2,7 @@
 import { dueList, describeRule, isoDay, nextDue, WEEKDAYS } from "./recurrence.js";
 import { fillTemplate, leftoverPlaceholders, placeholdersOf } from "./template-text.js";
 import { formatCount, metricsPresent, summarise } from "./stats-sum.js";
+import { buildPlan, parseAltFile, parseImportFile, planReplace, youtubeIdOf, YOUTUBE_PLACEHOLDER } from "./wtc-import.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -269,6 +270,228 @@ function renderWtcRows() {
         el("input", { type: "hidden", "data-key": "match", value: row.match ?? "" }),
       )),
   );
+}
+
+// ---------------------------------------------------------------- import a whole challenge (the Challenge Kit's file + the WTC_ templates)
+
+const imp = { file: null, files: [], alts: {}, timeEdits: {}, include: {}, rows: [], library: new Map(), busy: false };
+
+const zoneText = (iso, zone) => {
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? "" : new Intl.DateTimeFormat("en-US", { timeZone: zone, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(ms);
+};
+function openChallengeImport() {
+  $("wtcimp-kit").value = "";
+  $("wtcimp-files").value = "";
+  Object.assign(imp, { file: null, files: [], alts: {}, timeEdits: {}, include: {}, rows: [], library: new Map() });
+  say("wtcimp-msg", "", true);
+  renderChallengeImport();
+  $("wtcimp-dialog").showModal();
+}
+
+/** Reads the Kit's file and the chosen pictures, and works out the rows (again after the time of a post is changed). */
+async function planChallengeImport(fresh) {
+  say("wtcimp-msg", "", true);
+  try {
+    if (fresh) {
+      imp.timeEdits = {};
+      imp.include = {};
+      imp.file = null;
+      const kit = $("wtcimp-kit").files[0];
+      const chosen = [...$("wtcimp-files").files];
+      imp.files = chosen.filter((f) => !/^social-images\.json$/i.test(f.name));
+      const alt = chosen.find((f) => /^social-images\.json$/i.test(f.name));
+      imp.alts = alt ? parseAltFile(await alt.text()) : {};
+      if (kit) imp.file = parseImportFile(await kit.text());
+    }
+    if (!imp.file) {
+      imp.rows = [];
+      return renderChallengeImport();
+    }
+    const [{ templates }, posts] = await Promise.all([api("/api/templates"), api("/api/posts?days=0")]);
+    const file = { ...imp.file, posts: imp.file.posts.map((p) => ({ ...p, at: imp.timeEdits[p.stage] ?? p.at })) };
+    imp.rows = buildPlan({ file, templates, accounts: state.accounts, files: imp.files, alts: imp.alts, existing: posts }).map((r) => {
+      const ok = !r.already && r.problems.length === 0;
+      if (fresh || !(r.stage in imp.include)) imp.include[r.stage] = ok;
+      return { ...r, include: imp.include[r.stage] && ok, apiProblem: "" };
+    });
+  } catch (e) {
+    imp.rows = [];
+    say("wtcimp-msg", e.message, false);
+  }
+  renderChallengeImport();
+}
+
+function renderChallengeImport() {
+  const root = $("wtcimp-table");
+  if (!imp.rows.length) {
+    root.replaceChildren(el("p", { class: "muted small" }, "Choose the Kit's file, then the pictures."));
+    return;
+  }
+  const head = el("p", { class: "small" }, `Challenge: `, el("b", {}, imp.file.challenge), `. ${imp.rows.filter((r) => r.include).length} of ${imp.rows.length} ticked.`);
+  const table = el("table", { class: "wtcimp" },
+    el("thead", {}, el("tr", {}, ...["", "Post", "Goes out", "Pictures", "Channels", "Text", "Checks"].map((t) => el("th", {}, t)))),
+    el("tbody", {}, ...imp.rows.map((r) => {
+      const usable = r.problems.length === 0 && !r.already;
+      return el("tr", { class: r.problems.length ? "bad" : "" },
+        el("td", {}, el("input", { type: "checkbox", checked: r.include, disabled: !usable, "aria-label": `Include ${r.label}`, onchange: (e) => { imp.include[r.stage] = e.target.checked; r.include = e.target.checked; renderChallengeImport(); } })),
+        el("td", {}, el("b", {}, r.label), el("br"), el("span", { class: "muted small" }, r.templateName || "no template")),
+        el("td", {},
+          el("input", { type: "datetime-local", value: toLocalInput(new Date(r.scheduledAt)), onchange: (e) => { const d = new Date(e.target.value); if (!Number.isNaN(d.getTime())) { imp.timeEdits[r.stage] = d.toISOString(); planChallengeImport(false); } } }),
+          el("div", { class: "muted small" }, `${zoneText(r.scheduledAt, "America/Los_Angeles")} PT`, el("br"), `${zoneText(r.scheduledAt, "America/New_York")} ET`)),
+        el("td", { class: "small" }, r.picture ? r.picture.name : "text only", r.altPicture ? el("div", {}, `and ${r.altPicture.name}`) : null),
+        el("td", { class: "small" }, String(r.accountIds.length)),
+        el("td", {}, el("details", {}, el("summary", {}, r.text ? `${r.text.length} characters` : "empty"), el("pre", { class: "small wrapped" }, [r.title ? `Title: ${r.title}\n\n` : "", r.text].join("")))),
+        el("td", { class: "small" },
+          ...r.problems.map((p) => el("div", { class: "err" }, p)),
+          r.apiProblem ? el("div", { class: "err" }, r.apiProblem) : null,
+          ...r.notes.map((n) => el("div", { class: "muted" }, n)),
+          r.problems.length === 0 && !r.apiProblem && !r.notes.length && !r.already ? el("span", { class: "ok" }, "Ready") : null));
+    })));
+  root.replaceChildren(head, table);
+}
+
+/** Puts each picture in the library (a file already there is recognised and not stored twice). */
+async function uploadImportPictures(rows) {
+  const need = new Map();
+  for (const r of rows) for (const f of [r.picture, r.altPicture]) if (f && !imp.library.has(f.name)) need.set(f.name, f);
+  let n = 0;
+  for (const [name, file] of need) {
+    say("wtcimp-msg", `Adding ${name} to the library (${++n} of ${need.size})...`, true);
+    const data = await uploadOne(file, () => {});
+    imp.library.set(name, data.item.id);
+  }
+}
+
+function importBody(r, dryRun) {
+  const lib = (f) => (f ? imp.library.get(f.name) : undefined);
+  return {
+    libraryId: lib(r.picture),
+    text: r.text,
+    title: r.title,
+    altText: r.pictureAlt,
+    scheduledAt: r.scheduledAt,
+    accountIds: r.accountIds,
+    overrides: r.overrides,
+    templateId: r.templateId,
+    templateValues: r.values,
+    wtc: { challenge: imp.file.challenge, phase: r.stage },
+    altImage: r.altPicture ? { libraryId: lib(r.altPicture), altText: r.altPictureAlt } : undefined,
+    dryRun: dryRun || undefined,
+  };
+}
+
+/** Runs every ticked post through the Scheduler's own checks without saving anything. True when all pass. */
+async function checkChallengeImport() {
+  const rows = imp.rows.filter((r) => r.include);
+  if (!rows.length) {
+    say("wtcimp-msg", "Nothing is ticked.", false);
+    return false;
+  }
+  await uploadImportPictures(rows);
+  let failed = 0;
+  for (const r of rows) {
+    r.apiProblem = "";
+    try {
+      await api("/api/posts", { method: "POST", body: importBody(r, true) });
+    } catch (e) {
+      r.apiProblem = e.message;
+      failed++;
+    }
+  }
+  renderChallengeImport();
+  say("wtcimp-msg", failed ? `${failed} of ${rows.length} did not pass. Fix them or untick them; nothing was saved.` : `All ${rows.length} ticked posts passed the checks. Nothing is saved yet.`, failed === 0);
+  return failed === 0;
+}
+
+async function scheduleChallengeImport() {
+  if (imp.busy) return;
+  imp.busy = true;
+  try {
+    if (!(await checkChallengeImport())) return;
+    const rows = imp.rows.filter((r) => r.include);
+    if (!window.confirm(`Schedule ${rows.length} post${rows.length === 1 ? "" : "s"} for ${imp.file.challenge}?`)) return;
+    const saved = [];
+    for (const r of rows) {
+      try {
+        await api("/api/posts", { method: "POST", body: importBody(r, false) });
+        saved.push(r.label);
+      } catch (e) {
+        say("wtcimp-msg", `Stopped at ${r.label}: ${e.message}. Already scheduled: ${saved.join(", ") || "none"}. Choose the same files again to see what is left; posts already scheduled are skipped.`, false);
+        await loadQueue();
+        return;
+      }
+    }
+    await loadQueue();
+    const standIn = rows.some((r) => r.text.includes(YOUTUBE_PLACEHOLDER));
+    say("wtcimp-msg", `Scheduled ${saved.length} post${saved.length === 1 ? "" : "s"}: ${saved.join(", ")}.${standIn ? " The Short's posts carry a stand-in YouTube ID and will not go out until you replace it (Replace text in queued posts)." : ""}`, true);
+    imp.rows = [];
+    renderChallengeImport();
+  } catch (e) {
+    say("wtcimp-msg", e.message, false);
+  } finally {
+    imp.busy = false;
+  }
+}
+
+// ---------------------------------------------------------------- replace text in the posts that are still queued
+
+let replaceEdits = [];
+
+function openReplace() {
+  $("replace-find").value = YOUTUBE_PLACEHOLDER;
+  $("replace-with").value = "";
+  $("replace-challenge").replaceChildren(el("option", { value: "" }, "All queued posts"), ...state.wtc.challenges.map((c) => el("option", { value: c.name }, c.name)));
+  $("replace-hint").textContent = `While the find box has ${YOUTUBE_PLACEHOLDER}, a pasted YouTube link is turned into its video id.`;
+  $("replace-list").replaceChildren();
+  $("replace-go").disabled = true;
+  replaceEdits = [];
+  say("replace-msg", "", true);
+  $("replace-dialog").showModal();
+}
+
+async function previewReplace() {
+  replaceEdits = [];
+  $("replace-go").disabled = true;
+  $("replace-list").replaceChildren();
+  const find = $("replace-find").value;
+  let replacement = $("replace-with").value.trim();
+  if (!find) return say("replace-msg", "Type the text to find.", false);
+  if (find === YOUTUBE_PLACEHOLDER) {
+    replacement = youtubeIdOf(replacement);
+    if (!replacement) return say("replace-msg", "Paste the YouTube link or the 11-character video id.", false);
+  }
+  try {
+    const posts = await api("/api/posts?days=0");
+    replaceEdits = planReplace(posts, find, replacement, $("replace-challenge").value);
+    const total = replaceEdits.reduce((n, e) => n + e.count, 0);
+    $("replace-list").replaceChildren(...replaceEdits.map((e) => el("div", {}, `${e.label}: ${e.post ? "the post's text" : ""}${e.post && e.targets.length ? " and " : ""}${e.targets.length ? `${e.targets.length} channel${e.targets.length === 1 ? "" : "s"} with their own text` : ""}`)));
+    say("replace-msg", total ? `${replaceEdits.length} post${replaceEdits.length === 1 ? "" : "s"} would change. Channels that already posted are left alone.` : "No queued post has that text.", total > 0);
+    $("replace-go").disabled = total === 0;
+  } catch (e) {
+    say("replace-msg", e.message, false);
+  }
+}
+
+async function runReplace() {
+  const find = $("replace-find").value;
+  const replacement = find === YOUTUBE_PLACEHOLDER ? youtubeIdOf($("replace-with").value) : $("replace-with").value.trim();
+  $("replace-go").disabled = true;
+  let done = 0;
+  try {
+    for (const e of replaceEdits) {
+      if (e.post) await api(`/api/posts/${e.postId}`, { method: "PATCH", body: e.post });
+      for (const t of e.targets) await api(`/api/targets/${t.id}`, { method: "PATCH", body: { text: t.text, title: t.title } });
+      done++;
+    }
+    await loadQueue();
+    say("replace-msg", `Changed ${done} post${done === 1 ? "" : "s"}. (${find} is now ${replacement || "empty"}.)`, true);
+    replaceEdits = [];
+    $("replace-list").replaceChildren();
+  } catch (e) {
+    say("replace-msg", `Stopped after ${done} of ${replaceEdits.length}: ${e.message}. Press "Show what would change" to see what is left.`, false);
+    await loadQueue();
+  }
 }
 
 async function openWtcTable(challenge) {
@@ -2382,6 +2605,12 @@ function editTemplate(template) {
   $("tpl-wiki-bold").checked = t.wikiBold ?? false;
   $("tpl-wiki-style").value = t.wikiStyle ?? "";
   $("tpl-wiki-playlist").value = t.wikiPlaylist ?? "";
+  $("tpl-wtc-stage").replaceChildren(el("option", { value: "" }, "Not a challenge post"), ...state.wtc.phases.map((p) => el("option", { value: p.key }, p.label)));
+  $("tpl-wtc-stage").value = t.wtcStage ?? "";
+  $("tpl-pic-file").value = t.picFile ?? "";
+  $("tpl-pic-alt").value = t.picAlt ?? "";
+  $("tpl-alt-file").value = t.altFile ?? "";
+  $("tpl-alt-alt").value = t.altAlt ?? "";
   $("tpl-rules").replaceChildren();
   for (const rule of t.rules ?? []) addRuleRow(rule);
   const chosen = new Set(t.accountIds ?? []);
@@ -2408,6 +2637,11 @@ function templateFromForm() {
     wikiBold: $("tpl-wiki-bold").checked,
     wikiStyle: $("tpl-wiki-style").value,
     wikiPlaylist: $("tpl-wiki-playlist").value,
+    wtcStage: $("tpl-wtc-stage").value,
+    picFile: $("tpl-pic-file").value,
+    picAlt: $("tpl-pic-alt").value,
+    altFile: $("tpl-alt-file").value,
+    altAlt: $("tpl-alt-alt").value,
     rules: [...document.querySelectorAll("#tpl-rules [data-rule]")].map((row) => row.read()),
     accountIds: [...document.querySelectorAll("#tpl-accounts input[data-tpl-account]:checked")].map((i) => Number(i.dataset.tplAccount)),
   };
@@ -2519,6 +2753,16 @@ async function init() {
   // wiki table rows
   $("wiki-recent").addEventListener("click", () => openWiki({ days: 7 }));
   $("wtc-open").addEventListener("click", () => openWtcTable(null));
+  $("wtcimp-open").addEventListener("click", openChallengeImport);
+  $("wtcimp-kit").addEventListener("change", () => planChallengeImport(true));
+  $("wtcimp-files").addEventListener("change", () => planChallengeImport(true));
+  $("wtcimp-check").addEventListener("click", async () => { if (imp.busy) return; imp.busy = true; try { await checkChallengeImport(); } catch (e) { say("wtcimp-msg", e.message, false); } finally { imp.busy = false; } });
+  $("wtcimp-go").addEventListener("click", scheduleChallengeImport);
+  $("wtcimp-close").addEventListener("click", () => $("wtcimp-dialog").close());
+  $("replace-open").addEventListener("click", openReplace);
+  $("replace-preview").addEventListener("click", previewReplace);
+  $("replace-go").addEventListener("click", runReplace);
+  $("replace-close").addEventListener("click", () => $("replace-dialog").close());
   $("wtc-on").addEventListener("change", () => { $("wtc-fields").hidden = !$("wtc-on").checked; });
   $("wtc-pick").addEventListener("change", refreshWtcTable);
   $("wtc-close").addEventListener("click", () => $("wtc-dialog").close());

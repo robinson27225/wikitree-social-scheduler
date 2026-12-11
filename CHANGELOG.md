@@ -2,6 +2,18 @@
 
 The version is shown in the app's header, so you can tell which copy is live. Newest first.
 
+## 1.5.0
+
+**Schedule a whole WikiTree Challenge in one go** (not yet deployed).
+
+- New button **Import a challenge** in the Queue. Choose the file the Challenge Kit makes (its Social posts tab) and select all of the challenge pack's pictures at once (a `social-images.json` with alt text is optional). The Scheduler shows a table of the posts with the date and time, which pictures go with each, the channels, the finished text, and a check for each. Each time can be changed. Nothing is saved until you press Schedule, and every ticked post must pass the checks first (unfilled blanks, too long, a time in the past, no channels, a missing picture). A stage already scheduled for the challenge is left unticked, so importing twice cannot double up. A post the file cannot fill yet (for example the collaboration G2G number, which does not exist until later) is shown and unticked; import again once the Kit's file has it.
+- The wording and the channels come from your `WTC_` templates; the Kit only supplies the values and the times. Each template now says which stage it is for and which picture codes it uses (new **For importing a challenge** box in the template form: stage, picture, and a second picture for channels that cannot show a video, with alt text). The ten `WTC_` templates were set up on first start of this version (Short = Open, Open = Week out, Reg = Two days, KO, WC, HW, WD, WU, Rvl, HI); anything you change afterwards is never put back.
+- A video with a stand-in picture (the Short) puts the picture on the channels that cannot show video; channels that can show neither get text only.
+- The Short is scheduled with the stand-in YouTube id `YOUTUBE-ID-HERE`. A post that still has it is never handed to Facebook, Mastodon or YouTube to hold, and never posts from here: it is marked failed with a plain message. 
+- New button **Replace text in queued posts** in the Queue: swaps text in every post still waiting (a channel that has posted is never changed; a channel's own text is changed only if it has its own). Paste the Short's YouTube link and it is turned into the video id. It shows what would change before you press Replace, and can be limited to one challenge.
+- Posting a post with `dryRun` only checks it and saves nothing (used by the import's check).
+- Tested: the import logic (picture matching, stand-in id, alt text, the missing-picture and past-time messages, no double scheduling), the check saving nothing, the stand-in guard, the template fields, the one-time template setup on an older database, and a browser run with test accounts (import, then re-import, then replace). Not tested: real posting, real Facebook and Mastodon holding of posts about 45 days out, Instagram and Threads picture hosting.
+
 ## 1.4.0
 
 **Send links to the sheet** (not yet deployed).

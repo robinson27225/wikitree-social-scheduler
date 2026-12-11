@@ -335,3 +335,10 @@ table.sheet-links { width: 100%; border-collapse: collapse; margin: 8px 0; font-
 table.sheet-links th, table.sheet-links td { text-align: left; vertical-align: top; padding: 4px 8px 4px 0; border-bottom: 1px solid var(--border, #ddd); }
 table.sheet-links code { word-break: break-all; font-size: 12px; }
 #sheet-dialog { max-width: 760px; width: 92vw; }
+
+/* Import a challenge */
+table.wtcimp { width: 100%; border-collapse: collapse; margin: 0.5rem 0; }
+table.wtcimp th, table.wtcimp td { text-align: left; vertical-align: top; padding: 0.35rem 0.5rem; border-bottom: 1px solid var(--line, #ddd); }
+table.wtcimp tr.bad { background: var(--bad-bg, #fdf0ee); }
+table.wtcimp input[type="datetime-local"] { max-width: 13rem; }
+pre.wrapped { white-space: pre-wrap; max-width: 28rem; margin: 0.25rem 0 0; }

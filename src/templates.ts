@@ -37,6 +37,15 @@ export interface Template {
   wikiBold: boolean;
   /** The YouTube playlist this feature's videos belong to, for {{YouTube|id|playlist=...}}. */
   wikiPlaylist: string;
+  /** The stage of a WikiTree Challenge this template is for (a key such as "kickoff"), or "" when it is not a challenge post. */
+  wtcStage: string;
+  /** The graphic that goes with it: a code such as KO, matched to a file name when a challenge is imported. */
+  picFile: string;
+  /** Its alt text. May use the same {{blanks}} as the post text. */
+  picAlt: string;
+  /** For a video post: the picture shown by channels that cannot show video (a code such as G2G), and its alt text. */
+  altFile: string;
+  altAlt: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -52,7 +61,22 @@ export interface TemplateInput {
   wikiStyle?: unknown;
   wikiBold?: unknown;
   wikiPlaylist?: unknown;
+  wtcStage?: unknown;
+  picFile?: unknown;
+  picAlt?: unknown;
+  altFile?: unknown;
+  altAlt?: unknown;
 }
+
+/**
+ * Stands in for a YouTube video id that does not exist yet (the Short is scheduled before it is published). A post that still has it
+ * is never handed to a platform to hold and never posted from here, so it cannot go out with the stand-in showing.
+ */
+export const YOUTUBE_PLACEHOLDER = "YOUTUBE-ID-HERE";
+export const hasYoutubePlaceholder = (...texts: (string | null | undefined)[]) => texts.some((t) => (t ?? "").includes(YOUTUBE_PLACEHOLDER));
+
+/** The stages of a WikiTree Challenge, in order (the same keys as WTC_PHASES in wtc.ts; a test keeps them in step). */
+export const WTC_STAGE_KEYS = ["open", "week_out", "two_days", "kickoff", "chat", "halfway", "winding_down", "wrapup", "reveal", "highlights"];
 
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
@@ -109,7 +133,18 @@ function clean(input: TemplateInput, existing?: Template) {
   const wikiPlaylist = String(input.wikiPlaylist ?? existing?.wikiPlaylist ?? "").trim();
   if (wikiPlaylist && !/^[\w-]{1,60}$/.test(wikiPlaylist)) throw new HttpError(400, "The playlist name can only use letters, numbers, - and _.");
   const wikiBold = input.wikiBold === undefined ? (existing?.wikiBold ?? false) : Boolean(input.wikiBold);
-  return { name, body, title, rules, accountIds, active, wikiSubject, wikiStyle, wikiBold, wikiPlaylist };
+  const wtcStage = String(input.wtcStage ?? existing?.wtcStage ?? "").trim();
+  if (wtcStage && !WTC_STAGE_KEYS.includes(wtcStage)) throw new HttpError(400, "That is not a stage of the challenge.");
+  const text = (value: unknown, fallback: string | undefined, max: number, what: string) => {
+    const v = String(value ?? fallback ?? "").replace(/\r\n/g, "\n").trim();
+    if (v.length > max) throw new HttpError(400, `${what} can be at most ${max.toLocaleString("en-US")} characters.`);
+    return v;
+  };
+  const picFile = text(input.picFile, existing?.picFile, 80, "The picture name");
+  const picAlt = text(input.picAlt, existing?.picAlt, 1500, "The alt text");
+  const altFile = text(input.altFile, existing?.altFile, 80, "The picture name");
+  const altAlt = text(input.altAlt, existing?.altAlt, 1500, "The alt text");
+  return { name, body, title, rules, accountIds, active, wikiSubject, wikiStyle, wikiBold, wikiPlaylist, wtcStage, picFile, picAlt, altFile, altAlt };
 }
 
 function templateOf(row: Record<string, any>): Template {
@@ -132,6 +167,11 @@ function templateOf(row: Record<string, any>): Template {
     wikiStyle: String(row.wiki_style ?? ""),
     wikiBold: Number(row.wiki_bold ?? 0) === 1,
     wikiPlaylist: String(row.wiki_playlist ?? ""),
+    wtcStage: String(row.wtc_stage ?? ""),
+    picFile: String(row.pic_file ?? ""),
+    picAlt: String(row.pic_alt ?? ""),
+    altFile: String(row.alt_file ?? ""),
+    altAlt: String(row.alt_alt ?? ""),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
@@ -154,7 +194,7 @@ export function createTemplate(input: TemplateInput): Template {
   const now = new Date().toISOString();
   try {
     const result = run(
-      "INSERT INTO templates (name, body, title, rules, account_ids, active, wiki_subject, wiki_style, wiki_bold, wiki_playlist, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO templates (name, body, title, rules, account_ids, active, wiki_subject, wiki_style, wiki_bold, wiki_playlist, wtc_stage, pic_file, pic_alt, alt_file, alt_alt, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       t.name,
       t.body,
       t.title,
@@ -165,6 +205,11 @@ export function createTemplate(input: TemplateInput): Template {
       t.wikiStyle,
       t.wikiBold ? 1 : 0,
       t.wikiPlaylist,
+      t.wtcStage,
+      t.picFile,
+      t.picAlt,
+      t.altFile,
+      t.altAlt,
       now,
       now,
     );
@@ -180,7 +225,7 @@ export function updateTemplate(id: number, input: TemplateInput): Template {
   const t = clean(input, existing);
   try {
     run(
-      "UPDATE templates SET name = ?, body = ?, title = ?, rules = ?, account_ids = ?, active = ?, wiki_subject = ?, wiki_style = ?, wiki_bold = ?, wiki_playlist = ?, updated_at = ? WHERE id = ?",
+      "UPDATE templates SET name = ?, body = ?, title = ?, rules = ?, account_ids = ?, active = ?, wiki_subject = ?, wiki_style = ?, wiki_bold = ?, wiki_playlist = ?, wtc_stage = ?, pic_file = ?, pic_alt = ?, alt_file = ?, alt_alt = ?, updated_at = ? WHERE id = ?",
       t.name,
       t.body,
       t.title,
@@ -191,6 +236,11 @@ export function updateTemplate(id: number, input: TemplateInput): Template {
       t.wikiStyle,
       t.wikiBold ? 1 : 0,
       t.wikiPlaylist,
+      t.wtcStage,
+      t.picFile,
+      t.picAlt,
+      t.altFile,
+      t.altAlt,
       new Date().toISOString(),
       id,
     );

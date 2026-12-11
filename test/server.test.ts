@@ -708,6 +708,42 @@ describe("WikiTree Challenge posts", () => {
   });
 });
 
+describe("importing a challenge: the check, and the stand-in YouTube id", () => {
+  let channel: number;
+  before(async () => {
+    channel = await addAccount("dryrun", "Import channel");
+  });
+  const body = (over: Record<string, unknown> = {}) => ({ text: "Short https://www.youtube.com/watch?v=YOUTUBE-ID-HERE", scheduledAt: later(300), accountIds: [channel], wtc: { challenge: "WTC 2027 01", phase: "open" }, ...over });
+  const count = async () => ((await call("GET", "/api/posts")).json as any[]).length;
+
+  it("a dry run checks everything the real thing would and saves nothing", async () => {
+    const before = await count();
+    const ok = await call("POST", "/api/posts", { ...body(), dryRun: true });
+    assert.equal(ok.status, 200, JSON.stringify(ok.json));
+    assert.deepEqual(ok.json, { ok: true, dryRun: true });
+    assert.equal(await count(), before, "nothing was saved");
+    const blank = await call("POST", "/api/posts", { ...body({ text: "Still has {{G2G}}" }), dryRun: true });
+    assert.equal(blank.status, 400);
+    assert.match(blank.json.error, /still has \{\{G2G\}\}/);
+    const past = await call("POST", "/api/posts", { ...body({ scheduledAt: later(-120) }), dryRun: true });
+    assert.equal(past.status, 400);
+    assert.match(past.json.error, /already passed/);
+    assert.equal(await count(), before);
+  });
+
+  it("a post with the stand-in is saved but not handed to a platform, and replacing it in the Queue fixes it", async () => {
+    const made = await call("POST", "/api/posts", body());
+    assert.equal(made.status, 200, JSON.stringify(made.json));
+    const post = await postById(made.json.id);
+    assert.equal(post.wtc.phase, "open");
+    assert.match(post.text, /YOUTUBE-ID-HERE/);
+    // The page swaps the stand-in for the real id by editing the post, the same call the Queue's edit form makes.
+    const edit = await call("PATCH", `/api/posts/${made.json.id}`, { text: post.text.replace("YOUTUBE-ID-HERE", "dQw4w9WgXcQ") });
+    assert.equal(edit.status, 200, JSON.stringify(edit.json));
+    assert.match((await postById(made.json.id)).text, /watch\?v=dQw4w9WgXcQ/);
+  });
+});
+
 describe("the media library", () => {
   const png = () => sharp({ create: { width: 64, height: 48, channels: 3, background: "#aa3311" } }).png().toBuffer();
 

@@ -207,13 +207,37 @@ if (!postColumns.includes("template_values")) db.exec("ALTER TABLE posts ADD COL
 
 // How a template's post appears as a row of the wiki's social media posts table.
 const templateColumns = (db.prepare("PRAGMA table_info(templates)").all() as { name: string }[]).map((c) => c.name);
+const firstChallengeColumns = !templateColumns.includes("wtc_stage");
 for (const [column, ddl] of [
   ["wiki_subject", "TEXT NOT NULL DEFAULT ''"],
   ["wiki_style", "TEXT NOT NULL DEFAULT ''"],
   ["wiki_bold", "INTEGER NOT NULL DEFAULT 0"],
   ["wiki_playlist", "TEXT NOT NULL DEFAULT ''"],
+  // For importing a WikiTree Challenge: the stage this template is for, and the graphic that goes with it (a code such as KO,
+  // matched to a file name) with its alt text, plus the picture for channels that cannot show a video.
+  ["wtc_stage", "TEXT NOT NULL DEFAULT ''"],
+  ["pic_file", "TEXT NOT NULL DEFAULT ''"],
+  ["pic_alt", "TEXT NOT NULL DEFAULT ''"],
+  ["alt_file", "TEXT NOT NULL DEFAULT ''"],
+  ["alt_alt", "TEXT NOT NULL DEFAULT ''"],
 ] as const) {
   if (!templateColumns.includes(column)) db.exec(`ALTER TABLE templates ADD COLUMN ${column} ${ddl}`);
+}
+// The ten WTC_ templates Azure already has: say which stage and graphic each is for. Only the first time these columns appear, so
+// a stage she clears or changes later is never put back.
+if (firstChallengeColumns) for (const [name, stage, pic, alt] of [
+  ["WTC_Short", "open", "RG short", "G2G"],
+  ["WTC_Open", "week_out", "RG open", ""],
+  ["WTC_Reg", "two_days", "RG", ""],
+  ["WTC_KO", "kickoff", "KO", ""],
+  ["WTC_WC", "chat", "WC", ""],
+  ["WTC_HW", "halfway", "HW", ""],
+  ["WTC_WD", "winding_down", "WD", ""],
+  ["WTC_WU", "wrapup", "WU", ""],
+  ["WTC_Rvl", "reveal", "RV", ""],
+  ["WTC_HI", "highlights", "HI", ""],
+] as const) {
+  db.prepare("UPDATE templates SET wtc_stage = ?, pic_file = ?, alt_file = ? WHERE name = ? AND wtc_stage = ''").run(stage, pic, alt, name);
 }
 // A week where a regular post isn't happening, so it stops showing as "coming up".
 db.exec("CREATE TABLE IF NOT EXISTS template_skips (template_id INTEGER NOT NULL, day TEXT NOT NULL, PRIMARY KEY (template_id, day))");

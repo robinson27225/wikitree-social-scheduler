@@ -5,6 +5,7 @@ import { mediaKindOf } from "./media.ts";
 import { providerFor } from "./providers/index.ts";
 import type { Config, ProviderContext, PublishInput } from "./providers/types.ts";
 import { collectStats } from "./stats.ts";
+import { hasYoutubePlaceholder } from "./templates.ts";
 import { errMsg, notify } from "./util.ts";
 
 const TICK_MS = 20_000;
@@ -107,6 +108,7 @@ export async function placeTarget(targetId: number): Promise<void> {
   const lead = Date.parse(row.scheduled_at) - Date.now();
   const canHold =
     !row.by_hand && // a channel the person is posting by hand is never handed to the platform
+    !hasYoutubePlaceholder(row.text_override ?? row.text, row.title_override ?? row.title) && // a stand-in YouTube id is never left with a platform
     provider.scheduleOnServer &&
     provider.supportsServerSchedule?.(config) &&
     lead >= window.minMs &&
@@ -303,6 +305,16 @@ export async function publishTarget(targetId: number): Promise<boolean> {
   if (!row) return false;
   const provider = providerFor(row.kind);
   const ctx = contextFor(row.account_id);
+
+  if (hasYoutubePlaceholder(row.text_override ?? row.text, row.title_override ?? row.title)) {
+    run(
+      "UPDATE targets SET status = 'failed', error = ? WHERE id = ?",
+      "Nothing was posted: the text still has the stand-in YouTube id. Use \"Replace text in queued posts\" in the Queue to put in the real one, then Retry.",
+      targetId,
+    );
+    notify("Post held back", `${row.label}: the text still has the stand-in YouTube id.`);
+    return true;
+  }
 
   try {
     if (row.mode === "remote" && row.remote) {

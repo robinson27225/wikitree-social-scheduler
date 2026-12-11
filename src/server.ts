@@ -696,6 +696,12 @@ app.post("/api/posts", async (req, res) => {
     throw new HttpError(400, "That time has already passed. Pick a time in the future.");
   }
 
+  // A check only: everything above has been validated, so report that and save nothing.
+  if (req.body?.dryRun === true) {
+    res.json({ ok: true, dryRun: true });
+    return;
+  }
+
   // Keep our own copy of each picture, so deleting the library item later can't break a scheduled post.
   const mediaFile = source ? await keepCopy(source) : "";
   const extraMedia = [];

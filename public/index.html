@@ -147,6 +147,8 @@
         <div class="row end">
           <button id="wiki-recent">Wiki table rows (last 7 days)</button>
           <button id="wtc-open">Challenge table</button>
+          <button id="wtcimp-open">Import a challenge</button>
+          <button id="replace-open">Replace text in queued posts</button>
           <a class="button" href="/api/export/published" download>⬇ Published posts (CSV, with each platform's post ID)</a>
         </div>
         <div id="queue"></div>
@@ -220,6 +222,20 @@
                 <label class="field"><span>Row color</span><input id="tpl-wiki-style" type="text" placeholder="background:#F59122;" /></label>
                 <label class="field"><span>YouTube playlist</span><input id="tpl-wiki-playlist" type="text" placeholder="SaturdayRoundup" /></label>
               </div>
+            </fieldset>
+
+            <fieldset class="field">
+              <legend>For importing a challenge <em class="muted">(optional)</em></legend>
+              <label class="field"><span>Stage of the WikiTree Challenge</span><select id="tpl-wtc-stage"></select>
+                <small class="muted">Only for the WTC_ templates. "Import a challenge" in the Queue uses the template marked with each stage.</small></label>
+              <div class="row wrap">
+                <label class="field"><span>Picture or video</span><input id="tpl-pic-file" type="text" placeholder="KO" /></label>
+                <label class="field"><span>Picture for channels that cannot show a video</span><input id="tpl-alt-file" type="text" placeholder="G2G" /></label>
+              </div>
+              <small class="muted">The name of the file in the challenge pack, without its ending: KO matches KO.png, and "RG short" matches RG short.mp4.</small>
+              <label class="field"><span>Alt text for the picture</span><textarea id="tpl-pic-alt" rows="3" spellcheck="true"></textarea></label>
+              <label class="field"><span>Alt text for the other picture</span><textarea id="tpl-alt-alt" rows="2" spellcheck="true"></textarea>
+                <small class="muted">Either can use the same <code>{{blanks}}</code> as the post text. If the pack's social-images.json is chosen at import, its alt text is used instead.</small></label>
             </fieldset>
 
             <label class="check"><input id="tpl-active" type="checkbox" checked /><span>In use <em class="muted">(untick to hide it from "Coming up" without deleting it)</em></span></label>
@@ -440,6 +456,42 @@
         <div class="row end">
           <button type="button" id="wtc-copy">Copy</button>
           <button type="button" id="wtc-close" class="primary">Close</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="wtcimp-dialog" class="wide">
+      <form method="dialog" id="wtcimp-form">
+        <h2>Import a challenge</h2>
+        <p class="muted small">Schedules a challenge's posts in one go, using your WTC_ templates for the wording and accounts. Choose the file from the Challenge Kit (its Social posts tab) and the pictures from the challenge pack folder (select them all at once; social-images.json is optional). Nothing is saved until you press Schedule, and a post is only saved if every one you ticked passes the checks.</p>
+        <div class="row wrap">
+          <label class="field"><span>Challenge Kit file</span><input id="wtcimp-kit" type="file" accept=".json,application/json" /></label>
+          <label class="field"><span>Pictures and videos</span><input id="wtcimp-files" type="file" multiple /></label>
+        </div>
+        <p id="wtcimp-msg" class="small"></p>
+        <div id="wtcimp-table"></div>
+        <div class="row end">
+          <button type="button" id="wtcimp-check">Check all</button>
+          <button type="button" id="wtcimp-go" class="primary">Schedule the ticked posts</button>
+          <button type="button" id="wtcimp-close">Close</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="replace-dialog">
+      <form method="dialog" id="replace-form">
+        <h2>Replace text in queued posts</h2>
+        <p class="muted small">Swaps some text in every post that is still waiting to go out, in one go. A channel that has already posted is never changed. Use it to put the Short's real YouTube video into the posts that carry the stand-in.</p>
+        <label class="field"><span>Find</span><input id="replace-find" type="text" /></label>
+        <label class="field"><span>Replace with</span><input id="replace-with" type="text" placeholder="the YouTube link or the video id" />
+          <small class="muted" id="replace-hint"></small></label>
+        <label class="field"><span>Only in</span><select id="replace-challenge"></select></label>
+        <p id="replace-msg" class="small"></p>
+        <div id="replace-list" class="small"></div>
+        <div class="row end">
+          <button type="button" id="replace-preview">Show what would change</button>
+          <button type="button" id="replace-go" class="primary" disabled>Replace</button>
+          <button type="button" id="replace-close">Close</button>
         </div>
       </form>
     </dialog>
