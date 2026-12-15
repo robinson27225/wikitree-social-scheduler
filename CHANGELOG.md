@@ -2,6 +2,13 @@
 
 The version is shown in the app's header, so you can tell which copy is live. Newest first.
 
+## 1.5.1
+
+**Character count in the template editor** (not yet deployed).
+
+- Under the **Post text** box in Templates (new and edit), a count shows how long the text is, and updates as you type. For each channel ticked under "Usually posted to" it also shows that channel's own count against its limit (for example X 214/280), in red when over. Channels count the way each platform does (X counts a link as 23, Threads counts emoji as 4).
+- Blanks count as their default text, an optional blank counts as nothing, and a blank with no default counts as its `{{marker}}`, so the number is a close guide, not the final length. Check the length when you use the template.
+
 ## 1.5.0
 
 **Schedule a whole WikiTree Challenge in one go** (not yet deployed).

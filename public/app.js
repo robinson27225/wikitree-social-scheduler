@@ -2592,6 +2592,26 @@ function renderBlanksHint() {
   $("tpl-blanks").textContent = blanks.length ? `Blanks to fill each time: ${blanks.map((b) => b.name + (b.optional ? " (optional)" : "")).join(", ")}` : "No blanks yet: this text is used exactly as written.";
 }
 
+/** How long the template's post text is, in total and against each channel ticked under "Usually posted to". */
+function renderTplCounters() {
+  const box = $("tpl-counters");
+  const body = $("tpl-body").value;
+  const hasBlanks = placeholdersOf(body).length > 0;
+  // Blanks count as their default text, a blank marked optional counts as nothing, and a blank with no default stays as its {{marker}}.
+  const text = fillTemplate(body, {});
+  const ticked = new Set([...document.querySelectorAll("#tpl-accounts input[data-tpl-account]:checked")].map((i) => Number(i.dataset.tplAccount)));
+  const chips = state.accounts.filter((a) => ticked.has(a.id)).map((a) => {
+    const used = countText(text, a.kind);
+    return el("span", { class: `count ${used > a.textLimit ? "over" : ""}`, title: used > a.textLimit ? `${used - a.textLimit} over this channel's limit` : "" }, `${a.label}: ${used}/${a.textLimit}`);
+  });
+  const total = countText(text, "bluesky");
+  box.replaceChildren(
+    el("span", { class: "count" }, `${total} character${total === 1 ? "" : "s"}`),
+    ...chips,
+    hasBlanks && el("span", { class: "muted small" }, "Blanks count as their default text (or as the {{marker}} until filled in), so check the length when you use the template."),
+  );
+}
+
 function editTemplate(template) {
   editingTemplate = template;
   const t = template ?? {};
@@ -2623,6 +2643,7 @@ function editTemplate(template) {
   $("tpl-delete").hidden = !t.id;
   say("tpl-msg", "", true);
   renderBlanksHint();
+  renderTplCounters();
   renderTemplateList();
   $("tpl-name").focus();
 }
@@ -2819,7 +2840,8 @@ async function init() {
   $("tpl-duplicate").addEventListener("click", copyTemplate);
   $("tpl-delete").addEventListener("click", deleteTemplate);
   $("tpl-cancel").addEventListener("click", () => { editingTemplate = null; $("tpl-form").hidden = true; renderTemplateList(); });
-  $("tpl-body").addEventListener("input", renderBlanksHint);
+  $("tpl-body").addEventListener("input", () => { renderBlanksHint(); renderTplCounters(); });
+  $("tpl-accounts").addEventListener("change", renderTplCounters);
   $("tpl-title").addEventListener("input", renderBlanksHint);
 
   $("backup-now").addEventListener("click", async () => {
