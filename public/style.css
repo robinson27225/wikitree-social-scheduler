@@ -60,6 +60,8 @@ em.muted { font-style: normal; font-weight: 400; }
 nav { display: flex; gap: 4px; }
 nav button { border: 0; background: none; padding: 8px 12px; border-radius: 8px; font-weight: 600; color: var(--muted); }
 nav button[aria-selected="true"] { background: var(--bg); color: var(--text); }
+.toplink { font-weight: 600; font-size: 14px; color: var(--muted); text-decoration: none; padding: 8px 4px; }
+.toplink:hover { color: var(--text); text-decoration: underline; }
 .chips { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
 .chip { font-size: 12px; padding: 3px 9px; border-radius: 99px; background: var(--info-bg); color: var(--info); }
 .chip.off { background: var(--warn-bg); color: var(--warn); }

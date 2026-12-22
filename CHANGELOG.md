@@ -2,6 +2,14 @@
 
 The version is shown in the app's header, so you can tell which copy is live. Newest first.
 
+## 1.5.2
+
+**Links to the other team tools** (not yet deployed).
+
+- A **Team Tools ↗** link at the top of every page, next to the tabs, opens the Team Tools page (https://apps.wikitree.com/apps/robinson27225/team-tools/) in a new tab.
+- The Stats tab has a **Social Stats page ↗** button that opens the Social Stats app (https://wikitree-social-stats.streamlit.app/) in a new tab.
+- Both are plain links. Nothing is sent to either page, and no WikiTree data or account is used.
+
 ## 1.5.1
 
 **Character count in the template editor** (not yet deployed).
