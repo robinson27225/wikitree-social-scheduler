@@ -379,6 +379,164 @@ describe("the preview and the send", () => {
   });
 });
 
+describe("the Study and Study Space page cells of the OPS tab", () => {
+  const WEDNESDAY = "2026-12-23T11:30:00.000Z"; // 6:30 AM Eastern
+  const PAGE = "https://www.wikitree.com/wiki/Space:Westminster_School,_Westminster,_Middlesex_One_Place_Study";
+  const textFor = (place: string, url: string) => `#OnePlaceWednesday showcase: ${place}\n\nExplore the lives & stories of residents in this community through #CollaborativeGenealogy research!\n📍 ${url}\n\n#OnePlaceStudy`;
+
+  /** An OPS post made from the template, as the Scheduler saves it: the text, and the blanks that were typed. */
+  function opsPost(place: string | null, url: string, targets: Link[], at = WEDNESDAY): number {
+    const id = post(ops, at, targets);
+    run("UPDATE posts SET text = ?, template_values = ? WHERE id = ?", textFor(place ?? "", url), place === null ? "{}" : JSON.stringify({ place, placeid: "x" }), id);
+    return id;
+  }
+  const opsTab = () => {
+    const t = tab("OPS Showcase", ["Study", "Date of Post", "Study Space page", "Notes"]);
+    fakeSheet.links.clear();
+    return { t, grid: tabs.get("OPS Showcase")!, rowOf: (g: unknown[][], i: number) => g[i] };
+  };
+
+  it("works out the study's name and Space page from the post", () => {
+    const d = links.studyDetails(textFor("Porto, Norte", "https://www.wikitree.com/wiki/Space:Porto,_Norte_One_Place_Study"), JSON.stringify({ place: "Porto, Norte" }));
+    assert.deepEqual(d, { name: "Porto, Norte", pageText: "Porto, Norte One Place Study", pageUrl: "https://www.wikitree.com/wiki/Space:Porto,_Norte_One_Place_Study", repaired: false });
+    // no saved blanks: the name comes from the headline
+    assert.equal(links.studyDetails(textFor("Fort Randolph, West Virginia", "https://www.wikitree.com/wiki/Space:Fort_Randolph,_West_Virginia_One_Place_Study"), "{}")?.name, "Fort Randolph, West Virginia");
+    assert.equal(links.studyDetails(textFor("Porto, Norte", "https://www.wikitree.com/wiki/Space:Porto,_Norte_One_Place_Study"), "not json")?.name, "Porto, Norte");
+    // a sentence ending right after the address, and an address with a percent-code
+    assert.equal(links.studyDetails("Read https://www.wikitree.com/wiki/Space:Caf%C3%A9_One_Place_Study.", "{}")?.pageText, "Café One Place Study");
+    assert.equal(links.studyDetails("Read https://www.wikitree.com/wiki/Space:Caf%C3%A9_One_Place_Study.", "{}")?.pageUrl, "https://www.wikitree.com/wiki/Space:Caf%C3%A9_One_Place_Study");
+    // nothing to say when the post has no Space page
+    assert.equal(links.studyDetails("Just some text https://www.wikitree.com/genealogy/PEASLEY", "{}"), null);
+    assert.equal(links.studyDetails("x", null), null);
+  });
+
+  it("writes them to an empty row with the links, the Space page as a link, and shows them in the preview first", async () => {
+    const { t, grid } = opsTab();
+    grid.push(["", 20261223]);
+    const id = opsPost("Westminster School", PAGE, [[fb, "https://www.facebook.com/1770475545082372/posts/1"], [yt, "https://www.youtube.com/watch?v=mxVcTVWwHos"]]);
+    const preview = await links.previewSheetLinks(id);
+    assert.deepEqual(preview.details.map((d) => [d.label, d.value, d.state]), [["Study", "Westminster School", "new"], ["Study Space page", "Westminster School, Westminster, Middlesex One Place Study", "new"]]);
+    assert.equal(preview.details[1].link, PAGE);
+    assert.equal(grid[1][t.col("Study")], "", "a preview writes nothing");
+
+    const sent = await links.sendSheetLinks(id, { now: new Date("2026-12-23T14:54:00Z") });
+    assert.deepEqual(sent.details.written.map((d) => d.label), ["Study", "Study Space page"]);
+    assert.equal(grid[1][t.col("Study")], "Westminster School");
+    assert.equal(grid[1][t.col("Study Space page")], "Westminster School, Westminster, Middlesex One Place Study");
+    assert.equal(fakeSheet.links.get(`OPS Showcase!2:${t.col("Study Space page") + 1}`), PAGE);
+    assert.equal(fakeSheet.links.has(`OPS Showcase!2:${t.col("Study") + 1}`), false);
+    assert.equal(grid[1][t.col("Links updated")], "2026-12-23 09:54 ET");
+    assert.equal(grid[1][t.col("Notes")] ?? "", "", "the Notes column is not touched");
+  });
+
+  it("fills them when the links are already in the sheet, without stamping 'Links updated' again", async () => {
+    const { t, grid } = opsTab();
+    const row = Array.from({ length: t.headers.length }, () => "") as unknown[];
+    row[t.col("Date of Post")] = 20261223;
+    row[t.col("Facebook link")] = "https://www.facebook.com/1/posts/1";
+    row[t.col("Links updated")] = "2026-12-23 09:54 ET";
+    grid.push(row);
+    const id = opsPost("Westminster School", PAGE, [[fb, "https://www.facebook.com/1/posts/1"]]);
+    const preview = await links.previewSheetLinks(id);
+    assert.equal(preview.canSend, true, "the study cells are new even though no link is");
+    const sent = await links.sendSheetLinks(id, { now: new Date("2026-12-24T01:00:00Z") });
+    assert.deepEqual(sent.written, []);
+    assert.equal(sent.updatedAt, null);
+    assert.equal(sent.details.written.length, 2);
+    assert.equal(grid[1][t.col("Study")], "Westminster School");
+    assert.equal(grid[1][t.col("Links updated")], "2026-12-23 09:54 ET", "only link changes stamp the time");
+    // and once they are there, there is nothing left to send
+    const again = await links.previewSheetLinks(id);
+    assert.equal(again.canSend, false);
+    assert.deepEqual(again.details.map((d) => d.state), ["same", "same"]);
+  });
+
+  it("leaves a Study or Space page typed in by hand exactly as it is, and says so", async () => {
+    const { t, grid } = opsTab();
+    const row = Array.from({ length: t.headers.length }, () => "") as unknown[];
+    row[t.col("Study")] = "Westminster";
+    row[t.col("Date of Post")] = 20261223;
+    grid.push(row);
+    const id = opsPost("Westminster School", PAGE, [[fb, "https://www.facebook.com/1/posts/1"]]);
+    const preview = await links.previewSheetLinks(id);
+    assert.deepEqual(preview.details.map((d) => d.state), ["conflict", "new"]);
+    const sent = await links.sendSheetLinks(id);
+    assert.deepEqual(sent.details.kept.map((d) => [d.label, d.existing]), [["Study", "Westminster"]]);
+    assert.deepEqual(sent.details.written.map((d) => d.label), ["Study Space page"]);
+    assert.equal(grid[1][t.col("Study")], "Westminster");
+  });
+
+  it("adds them to a new row too, and the other showcases are left alone", async () => {
+    const { t, grid } = opsTab();
+    const id = opsPost("Westminster School", PAGE, [[fb, "https://www.facebook.com/1/posts/1"]]);
+    const sent = await links.sendSheetLinks(id, { addRow: true });
+    assert.equal(sent.addedRow, true);
+    assert.equal(grid[1][t.col("Date of Post")], 20261223);
+    assert.equal(grid[1][t.col("Study")], "Westminster School");
+
+    // the ONS tab has no such columns configured: a post's own text is never copied there
+    tab("ONS Showcase", ["ONS", "Date of Post", "GOONS?", "ONS"]);
+    const onsGrid = tabs.get("ONS Showcase")!;
+    onsGrid.push(["", 20261222]);
+    const onsId = post(ons, "2026-12-22T14:00:00.000Z", [[fb, "https://www.facebook.com/2/posts/2"]]);
+    run("UPDATE posts SET text = ? WHERE id = ?", textFor("England", "https://www.wikitree.com/wiki/Space:England_Name_Study"), onsId);
+    assert.deepEqual((await links.previewSheetLinks(onsId)).details, []);
+  });
+
+  it("writes the address once when the post's own link repeats 'One Place Study', and warns", async () => {
+    const { t, grid } = opsTab();
+    grid.push(["", 20261223]);
+    const id = opsPost("Westminster School", `${PAGE}_One_Place_Study`, [[fb, "https://www.facebook.com/1/posts/1"]]);
+    const preview = await links.previewSheetLinks(id);
+    assert.match(preview.warnings.join(" "), /more than once/);
+    await links.sendSheetLinks(id);
+    assert.equal(fakeSheet.links.get(`OPS Showcase!2:${t.col("Study Space page") + 1}`), PAGE);
+    assert.equal(grid[1][t.col("Study Space page")], "Westminster School, Westminster, Middlesex One Place Study");
+  });
+
+  it("still writes the links, and says why, when the sheet's script is the older one", async () => {
+    const { t, grid } = opsTab();
+    grid.push(["", 20261223]);
+    const id = opsPost("Westminster School", PAGE, [[fb, "https://www.facebook.com/1/posts/1"]]);
+    fakeSheet.oldScript = true;
+    try {
+      const sent = await links.sendSheetLinks(id);
+      assert.deepEqual(sent.written.map((w) => w.label), ["Facebook"]);
+      assert.deepEqual(sent.details.written, []);
+      assert.match(sent.details.skipped, /older version/);
+      assert.equal(grid[1][t.col("Facebook link")], "https://www.facebook.com/1/posts/1");
+      assert.equal(grid[1][t.col("Study")], "");
+    } finally {
+      fakeSheet.oldScript = false;
+    }
+    const later = await links.sendSheetLinks(id);
+    assert.equal(later.details.written.length, 2, "once the script is updated, sending again fills them");
+  });
+
+  it("explains, and still writes the links, when the tab has no Study columns", async () => {
+    const t = tab("OPS Showcase", ["Date of Post", "Study"]); // no "Study Space page"
+    const grid = tabs.get("OPS Showcase")!;
+    grid.push([20261223]);
+    const id = opsPost("Westminster School", PAGE, [[fb, "https://www.facebook.com/1/posts/1"]]);
+    const preview = await links.previewSheetLinks(id);
+    assert.deepEqual(preview.details, []);
+    assert.match(preview.warnings.join(" "), /Study Space page/);
+    const sent = await links.sendSheetLinks(id);
+    assert.equal(sent.written.length, 1);
+    assert.equal(grid[1][t.col("Facebook link")], "https://www.facebook.com/1/posts/1");
+  });
+
+  it("'Check the sheet' mentions whether the two columns are there", async () => {
+    opsTab();
+    for (const name of ["Cemetery Showcase", "ONS Showcase", "Project Showcase"]) tabs.delete(name);
+    tab("Cemetery Showcase", ["Post date (Fri)"]);
+    tab("ONS Showcase", ["Date of Post"]);
+    tab("Project Showcase", ["Post Week"]);
+    const result = await links.checkSheet();
+    assert.match(result.find((r) => r.tab === "OPS Showcase")!.message, /"Study" and "Study Space page" found too/);
+  });
+});
+
 describe("checking the sheet", () => {
   it("reads every tab and reports which headings are missing, without writing", async () => {
     tab("Cemetery Showcase", ["Post date (Fri)", "Cemetery category name"]);

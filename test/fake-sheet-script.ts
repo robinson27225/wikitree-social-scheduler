@@ -17,6 +17,10 @@ export interface FakeSheet {
   formats: Map<string, string>;
   /** every web request the script handled */
   calls: { action: string; tab: string }[];
+  /** the address a cell's text links to, keyed "Tab!row:col" (1-based) */
+  links: Map<string, string>;
+  /** act like the script from before the Study columns: refuse a write to "Study" or "Study Space page" */
+  oldScript?: boolean;
 }
 
 const source = fs.readFileSync(path.resolve(import.meta.dirname, "../docs/sheet-links-apps-script.gs"), "utf8");
@@ -59,6 +63,13 @@ export function makeSheetScript(sheet: FakeSheet, options: { secret?: string | n
         setValue(value: unknown) {
           while (grid.length < row) grid.push([]);
           grid[row - 1][col - 1] = value;
+          sheet.links.delete(`${tab}!${row}:${col}`);
+          return this;
+        },
+        setRichTextValue(rich: { text: string; link: string }) {
+          while (grid.length < row) grid.push([]);
+          grid[row - 1][col - 1] = rich.text;
+          sheet.links.set(`${tab}!${row}:${col}`, rich.link);
           return this;
         },
       }),
@@ -72,6 +83,15 @@ export function makeSheetScript(sheet: FakeSheet, options: { secret?: string | n
         getSpreadsheetTimeZone: () => zone,
       }),
       flush: () => undefined,
+      newRichTextValue: () => {
+        const rich = { text: "", link: "" };
+        const builder = {
+          setText(t: string) { rich.text = t; return builder; },
+          setLinkUrl(u: string) { rich.link = u; return builder; },
+          build: () => ({ ...rich }),
+        };
+        return builder;
+      },
     },
     PropertiesService: { getScriptProperties: () => ({ getProperty: (key: string) => (key === "SECRET" ? secret : null) }) },
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => undefined }) },
@@ -105,7 +125,7 @@ export function makeSheetScript(sheet: FakeSheet, options: { secret?: string | n
 }
 
 export function newFakeSheet(): FakeSheet {
-  return { tabs: new Map(), formats: new Map(), calls: [] };
+  return { tabs: new Map(), formats: new Map(), calls: [], links: new Map() };
 }
 
 /** A local web server standing in for the deployed web app, answering with the real script's code. */
@@ -113,7 +133,19 @@ export async function startFakeSheetScript(sheet: FakeSheet, options: Parameters
   const script = makeSheetScript(sheet, options);
   const fake = await startFake((req) => {
     if (req.method === "GET") return { json: script.doGet() };
-    return { json: script.post(null, req.text()) };
+    const raw = req.text();
+    if (sheet.oldScript) {
+      // What the script said before it knew the Study columns.
+      try {
+        const asked = JSON.parse(raw) as { action?: string; tab?: string; cells?: { col: number; link?: string }[] };
+        const header = (c: number) => String(sheet.tabs.get(String(asked.tab))?.[0]?.[c] ?? "").trim().toLowerCase();
+        const bad = asked.action === "write" ? asked.cells?.find((c) => ["study", "study space page"].includes(header(c.col))) : undefined;
+        if (bad) return { json: { ok: false, error: "bad_cell", message: `Cell 1: the column headed "${header(bad.col)}" is not one the script may write.` } };
+      } catch {
+        /* the script will say it isn't JSON */
+      }
+    }
+    return { json: script.post(null, raw) };
   });
   return { fake, url: `${fake.base}/macros/s/TEST/exec` };
 }

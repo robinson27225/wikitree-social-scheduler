@@ -40,13 +40,15 @@ export interface ShowcaseTab {
   labelHeaders: string[];
   /** the weekday the showcase goes out on (0 is Sunday), to warn when the date looks wrong */
   weekday: number;
+  /** columns that name what the post is about, filled in (only when empty) from the post itself */
+  details?: { nameHeader: string; pageHeader: string };
 }
 
 export const SHOWCASE_TABS: ShowcaseTab[] = [
   { tab: "Cemetery Showcase", short: "CSH", dateHeader: "Post date (Fri)", dateStyle: "weekday-mdy", labelHeaders: ["Cemetery category name"], weekday: 5 },
   { tab: "ONS Showcase", short: "ONS", dateHeader: "Date of Post", dateStyle: "yyyymmdd-number", labelHeaders: ["ONS"], weekday: 2 },
   { tab: "Project Showcase", short: "PSH", dateHeader: "Post Week", dateStyle: "mdy", labelHeaders: ["Project"], weekday: 4 },
-  { tab: "OPS Showcase", short: "OPS", dateHeader: "Date of Post", dateStyle: "yyyymmdd-number", labelHeaders: ["Study", "Place", "One Place Study"], weekday: 3 },
+  { tab: "OPS Showcase", short: "OPS", dateHeader: "Date of Post", dateStyle: "yyyymmdd-number", labelHeaders: ["Study", "Place", "One Place Study"], weekday: 3, details: { nameHeader: "Study", pageHeader: "Study Space page" } },
 ];
 
 const tabInfo = (tab: string) => SHOWCASE_TABS.find((t) => t.tab === tab) ?? null;
@@ -127,7 +129,17 @@ export async function checkSheet(): Promise<{ tab: string; ok: boolean; message:
       const found = findColumns(grid[0] ?? [], [info.dateHeader, ...LINK_COLUMNS.map((c) => c.header), UPDATED_HEADER]);
       if (found.missing.length) results.push({ tab: info.tab, ok: false, message: `No column headed "${found.missing.join('", "')}" in row 1.` });
       else if (found.repeated.length) results.push({ tab: info.tab, ok: false, message: `More than one column headed "${found.repeated.join('", "')}".` });
-      else results.push({ tab: info.tab, ok: true, message: `All headings found. ${Math.max(0, grid.length - 1)} row${grid.length === 2 ? "" : "s"} below them.` });
+      else {
+        const rows = `${Math.max(0, grid.length - 1)} row${grid.length === 2 ? "" : "s"} below them`;
+        let extra = "";
+        if (info.details) {
+          const d = findColumns(grid[0] ?? [], [info.details.nameHeader, info.details.pageHeader]);
+          extra = d.missing.length || d.repeated.length
+            ? ` No single column headed "${[...d.missing, ...d.repeated].join('", "')}", so Study and Study Space page won't be filled in.`
+            : ` "${info.details.nameHeader}" and "${info.details.pageHeader}" found too.`;
+        }
+        results.push({ tab: info.tab, ok: true, message: `All headings found. ${rows}.${extra}` });
+      }
     } catch (e) {
       results.push({ tab: info.tab, ok: false, message: e instanceof Error ? e.message : String(e) });
     }
@@ -146,6 +158,46 @@ export interface ChannelLink {
   why: string;
 }
 
+/** What a One Place Wednesday post says about its study: the place, and its Space page. */
+export interface StudyDetails {
+  /** the study's name, as the post's own blank was filled in ("Westminster School"), or "" when it can't be told */
+  name: string;
+  /** the Space page's name, as it is shown in the sheet ("Porto, Norte One Place Study") */
+  pageText: string;
+  /** the Space page's address */
+  pageUrl: string;
+  /** the address in the post ended "One Place Study" more than once, which looks like a typo; the sheet gets it once */
+  repaired: boolean;
+}
+
+const SPACE_URL = /https:\/\/www\.wikitree\.com\/wiki\/Space:[^\s"'<>]+/;
+
+export function studyDetails(text: string, valuesJson: string | null | undefined): StudyDetails | null {
+  const found = SPACE_URL.exec(text)?.[0];
+  if (!found) return null;
+  let url = found.replace(/[.,;:!?)]+$/, "");
+  const single = url.replace(/(_One_Place_Study){2,}$/i, "_One_Place_Study");
+  const repaired = single !== url;
+  url = single;
+  let page = url.slice(url.indexOf("Space:") + "Space:".length);
+  try {
+    page = decodeURIComponent(page);
+  } catch {
+    /* keep it as it is */
+  }
+  page = page.replace(/_/g, " ").trim();
+  let name = "";
+  try {
+    const values = JSON.parse(String(valuesJson ?? "{}")) as Record<string, unknown>;
+    const place = Object.entries(values).find(([k]) => k.trim().toLowerCase() === "place")?.[1];
+    if (typeof place === "string") name = place.trim();
+  } catch {
+    /* no saved blanks */
+  }
+  if (!name) name = /showcase:\s*(.+)$/im.exec(text.split("\n").find((l) => /showcase:/i.test(l)) ?? "")?.[1]?.trim() ?? "";
+  return { name, pageText: page, pageUrl: url, repaired };
+}
+
 const isUrl = (text: string) => /^https?:\/\/\S+$/i.test(text.trim());
 
 interface PostInfo {
@@ -155,11 +207,13 @@ interface PostInfo {
   channels: ChannelLink[];
   /** channels the post went to without a link (posted by hand and nothing pasted in, or not posted yet) */
   noLink: string[];
+  /** the study the post is about, for the tab that has columns for it */
+  study: StudyDetails | null;
 }
 
 export function postLinks(postId: number): PostInfo {
   const rows = all(
-    `SELECT p.id AS post_id, p.scheduled_at, p.template_id, t.status, t.url, t.external_id, a.id AS account_id, a.kind, a.label
+    `SELECT p.id AS post_id, p.scheduled_at, p.template_id, p.text, p.template_values, t.status, t.url, t.external_id, a.id AS account_id, a.kind, a.label
        FROM posts p
        JOIN targets t ON t.post_id = p.id
        JOIN accounts a ON a.id = t.account_id
@@ -202,6 +256,7 @@ export function postLinks(postId: number): PostInfo {
     templateId: first.template_id == null ? null : Number(first.template_id),
     channels,
     noLink: channels.filter((c) => !c.link).map((c) => c.label),
+    study: studyDetails(String(first.text ?? ""), first.template_values == null ? null : String(first.template_values)),
   };
 }
 
@@ -212,6 +267,19 @@ export type CellState = "new" | "same" | "conflict" | "none";
 export interface PreviewChannel extends ChannelLink {
   /** what the sheet cell holds now */
   existing: string;
+  state: CellState;
+}
+
+/** One of the cells that say what the row is about (Study, Study Space page). They are only ever filled when empty. */
+export interface DetailCell {
+  header: string;
+  label: string;
+  value: string;
+  /** the address the text links to, for the Space page cell */
+  link: string;
+  /** what the sheet cell holds now */
+  existing: string;
+  /** new: will be written. same: already there. conflict: the sheet has something else, which is left as it is. */
   state: CellState;
 }
 
@@ -226,9 +294,11 @@ export interface SheetLinksPreview {
   /** the row that would be added at the bottom, when there is none */
   addRowAt: number | null;
   channels: PreviewChannel[];
+  /** the Study and Study Space page cells, for a tab that has them and a post that names a study */
+  details: DetailCell[];
   noLink: string[];
   warnings: string[];
-  /** true when something can be written (a new link, or a replacement that is asked for) */
+  /** true when something can be written (a new link, a new Study cell, or a replacement that is asked for) */
   canSend: boolean;
 }
 
@@ -236,6 +306,10 @@ interface Located {
   grid: unknown[][];
   headerCols: Map<string, number>;
   dateCol: number;
+  /** the Study and Study Space page columns, when the tab has both exactly once */
+  detailCols: { name: number; page: number } | null;
+  /** why they can't be filled in, when the tab is meant to have them */
+  detailProblem: string;
   rowIndex: number; // 0-based in the grid, or -1
   lastUsed: number; // 0-based index of the last row with anything in it
 }
@@ -265,7 +339,16 @@ async function locate(info: ShowcaseTab, date: string): Promise<Located> {
   grid.forEach((row, i) => {
     if (row.some((c) => text(c) !== "")) lastUsed = i;
   });
-  return { grid, headerCols: found.index, dateCol, rowIndex: matches[0] ?? -1, lastUsed };
+  let detailCols: Located["detailCols"] = null;
+  let detailProblem = "";
+  if (info.details) {
+    const d = findColumns(header, [info.details.nameHeader, info.details.pageHeader]);
+    if (d.missing.length || d.repeated.length) {
+      const which = [...d.missing, ...d.repeated].map((h) => `"${h}"`).join(" and ");
+      detailProblem = `The ${info.tab} tab has no single column headed ${which}, so Study and Study Space page are not filled in.`;
+    } else detailCols = { name: d.index.get(info.details.nameHeader)!, page: d.index.get(info.details.pageHeader)! };
+  }
+  return { grid, headerCols: found.index, dateCol, detailCols, detailProblem, rowIndex: matches[0] ?? -1, lastUsed };
 }
 
 /** A short way to say which row it is: its date and what the row is about. */
@@ -282,6 +365,29 @@ function rowLabel(info: ShowcaseTab, located: Located, date: string): string {
     }
   }
   return [dateText, about].filter(Boolean).join(", ");
+}
+
+/** The Study and Study Space page cells for this post and row, and what the sheet holds in them now. */
+function planDetails(info: ShowcaseTab, located: Located, links: PostInfo, row: unknown[] | null): { cells: DetailCell[]; cols: Map<string, number>; warnings: string[] } {
+  const cols = new Map<string, number>();
+  const warnings: string[] = [];
+  if (!info.details || !links.study) return { cells: [], cols, warnings };
+  if (!located.detailCols) return { cells: [], cols, warnings: located.detailProblem ? [located.detailProblem] : [] };
+  const study = links.study;
+  if (study.repaired) {
+    warnings.push(`The link in this post ends "One Place Study" more than once, which looks like a typo, so the sheet gets it once. The post itself can't be changed from here.`);
+  }
+  const wanted = [
+    { header: info.details.nameHeader, label: "Study", value: study.name, link: "", col: located.detailCols.name },
+    { header: info.details.pageHeader, label: "Study Space page", value: study.pageText, link: study.pageUrl, col: located.detailCols.page },
+  ].filter((w) => w.value);
+  const cells = wanted.map((w) => {
+    cols.set(w.header, w.col);
+    const existing = row ? text(row[w.col]) : "";
+    const state: CellState = !existing ? "new" : existing === w.value ? "same" : "conflict";
+    return { header: w.header, label: w.label, value: w.value, link: w.link, existing, state };
+  });
+  return { cells, cols, warnings };
 }
 
 const weekdayName = (n: number) => ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][n];
@@ -305,7 +411,9 @@ export async function previewSheetLinks(postId: number): Promise<SheetLinksPrevi
     if (c.link) state = !existing ? "new" : existing === c.link ? "same" : "conflict";
     return { ...c, existing, state };
   });
-  const canSend = channels.some((c) => c.state === "new" || c.state === "conflict");
+  const planned = planDetails(info, located, links, row);
+  warnings.push(...planned.warnings);
+  const canSend = channels.some((c) => c.state === "new" || c.state === "conflict") || planned.cells.some((c) => c.state === "new");
   return {
     postId,
     tab,
@@ -314,6 +422,7 @@ export async function previewSheetLinks(postId: number): Promise<SheetLinksPrevi
     row: row ? { number: located.rowIndex + 1, label: rowLabel(info, located, date) } : null,
     addRowAt: row ? null : located.lastUsed + 2,
     channels,
+    details: planned.cells,
     noLink: links.noLink,
     warnings,
     canSend,
@@ -337,6 +446,15 @@ export interface SendResult {
   unchanged: string[];
   noLink: string[];
   updatedAt: string | null;
+  /** the Study and Study Space page cells */
+  details: {
+    written: { header: string; label: string; value: string }[];
+    /** the sheet already had something different, so it was left as it is */
+    kept: { header: string; label: string; existing: string; value: string }[];
+    unchanged: string[];
+    /** set when the sheet's script is the older one that can't fill them: the links were still written */
+    skipped: string;
+  };
 }
 
 /**
@@ -366,7 +484,10 @@ export async function sendSheetLinks(postId: number, options: SendOptions = {}):
   }
   const row = located.grid[rowNumber - 1] ?? [];
 
-  const result: SendResult = { tab, row: rowNumber, addedRow, written: [], kept: [], unchanged: [], noLink: links.noLink, updatedAt: null };
+  const result: SendResult = {
+    tab, row: rowNumber, addedRow, written: [], kept: [], unchanged: [], noLink: links.noLink, updatedAt: null,
+    details: { written: [], kept: [], unchanged: [], skipped: "" },
+  };
   for (const c of links.channels) {
     if (!c.link) continue; // nothing to say for this channel: its cell is left exactly as it is
     const col = located.headerCols.get(c.header)!;
@@ -380,13 +501,38 @@ export async function sendSheetLinks(postId: number, options: SendOptions = {}):
       result.written.push({ header: c.header, label: c.label, link: c.link });
     }
   }
-  if (result.written.length === 0) {
+
+  // Study and Study Space page: only into empty cells, never over something typed in by hand.
+  const planned = planDetails(info, located, links, row);
+  const detailWrites: CellWrite[] = [];
+  for (const d of planned.cells) {
+    if (d.state === "same") result.details.unchanged.push(d.label);
+    else if (d.state === "conflict") result.details.kept.push({ header: d.header, label: d.label, existing: d.existing, value: d.value });
+    else {
+      detailWrites.push({ row: rowNumber, col: planned.cols.get(d.header)!, value: d.value, ...(d.link ? { link: d.link } : {}) });
+      result.details.written.push({ header: d.header, label: d.label, value: d.value });
+    }
+  }
+
+  if (result.written.length === 0 && detailWrites.length === 0) {
     // Nothing to put in. Do not even stamp "Links updated", and if a row was to be added, do not add an empty one.
     return { ...result, addedRow: false };
   }
-  result.updatedAt = easternStamp(options.now ?? new Date());
-  writes.push({ row: rowNumber, col: located.headerCols.get(UPDATED_HEADER)!, value: result.updatedAt });
-  await sheetsClient().writeCells(tab, writes);
+  if (result.written.length > 0) {
+    result.updatedAt = easternStamp(options.now ?? new Date());
+    writes.push({ row: rowNumber, col: located.headerCols.get(UPDATED_HEADER)!, value: result.updatedAt });
+  }
+  try {
+    await sheetsClient().writeCells(tab, [...writes, ...detailWrites]);
+  } catch (e) {
+    // A sheet script from before these two columns existed refuses them. Write the rest and say so, rather than lose the links.
+    if (detailWrites.length && e instanceof HttpError && /the script may write/.test(e.message)) {
+      result.details.skipped = "The sheet's script is the older version, which can't fill Study and Study Space page. Paste in the newer script (see Send links to the sheet in HANDOVER.md) and send again.";
+      result.details.written = [];
+      if (result.written.length > 0) await sheetsClient().writeCells(tab, writes);
+      else result.addedRow = false; // only the date of a new row was left, and an empty dated row is not worth adding
+    } else throw e;
+  }
   return result;
 }
 

@@ -127,6 +127,8 @@ export interface CellWrite {
   /** column number counted from 0 */
   col: number;
   value: string | number;
+  /** make the text a link to this address (only the OPS "Study Space page" cell, and only to a WikiTree Space page) */
+  link?: string;
 }
 
 interface ScriptReply {
@@ -199,7 +201,7 @@ export class SheetsClient {
   /** Writes exactly these cells, as plain text or numbers (nothing is run as a formula): all of them or none. */
   async writeCells(tab: string, cells: CellWrite[]): Promise<void> {
     if (cells.length === 0) return;
-    const reply = await this.call({ action: "write", tab, cells: cells.map((c) => ({ row: c.row, col: c.col, value: typeof c.value === "string" ? plainCell(c.value) : c.value })) }, 60_000);
+    const reply = await this.call({ action: "write", tab, cells: cells.map((c) => ({ row: c.row, col: c.col, value: typeof c.value === "string" ? plainCell(c.value) : c.value, ...(c.link ? { link: c.link } : {}) })) }, 60_000);
     if (reply.written !== cells.length) throw new HttpError(502, "The sheet's web app didn't confirm every cell. Check the sheet before trying again.");
   }
 }

@@ -8,9 +8,12 @@
  * What it will do, and nothing else:
  *   - read a whole tab (one of the four showcase tabs), for the preview;
  *   - write plain text into the "... link" columns and "Links updated", on a row the Scheduler names, and write the date of a
- *     new row if the date cell is empty.
+ *     new row if the date cell is empty;
+ *   - on the OPS Showcase tab only, fill the "Study" and "Study Space page" cells when they are empty (the Space page as a
+ *     clickable link to a wikitree.com Space page, like the ones typed in by hand).
  * It refuses an empty value, anything that starts with = + - or @ (so nothing can run as a formula), any other column, any other
- * tab, and a wrong secret. It writes all of a request's cells or none.
+ * tab, a link to anywhere but a WikiTree Space page, a cell that already has something in it (dates and those two), and a wrong
+ * secret. It writes all of a request's cells or none.
  *
  * The secret code is NOT in this file. It is saved in the script's properties (Project Settings > Script properties, name
  * SECRET), so this file can be shared and kept in git.
@@ -27,6 +30,15 @@ const LINK_HEADERS = [
   'Facebook link', 'X link', 'Mastodon link', 'Bluesky link', 'LinkedIn link',
   'Instagram link', 'Threads link', 'TikTok link', 'Reddit link', 'YouTube link', 'Links updated',
 ];
+
+/** Columns the script may fill, but only when the cell is empty, and only on the tab named. */
+const DETAIL_HEADERS = {
+  'OPS Showcase': ['Study', 'Study Space page'],
+};
+
+/** The one detail column that is a link, and the only kind of address it may hold. */
+const LINKED_HEADER = 'study space page';
+const SPACE_LINK = /^https:\/\/www\.wikitree\.com\/wiki\/Space:[^\s"'<>]+$/;
 
 const MAX_CELLS = 40;
 
@@ -90,7 +102,7 @@ function write_(sheet, tab, cells) {
     // Check every cell first, so a refusal writes nothing at all.
     for (let i = 0; i < cells.length; i++) {
       const c = cells[i];
-      const problem = checkCell_(c, headers, allowed, lower_(dateHeader), sheet, seen);
+      const problem = checkCell_(c, headers, allowed, lower_(dateHeader), (DETAIL_HEADERS[tab] || []).map(lower_), sheet, seen);
       if (problem) return reply_({ ok: false, error: 'bad_cell', message: 'Cell ' + (i + 1) + ': ' + problem });
     }
 
@@ -100,7 +112,12 @@ function write_(sheet, tab, cells) {
       const range = sheet.getRange(c.row, c.col + 1);
       // Text stays text: no date, number or formula guessing on a link or a typed date.
       if (typeof c.value === 'string') range.setNumberFormat('@');
-      range.setValue(c.value);
+      if (c.link) {
+        // The Space page cell: the page's name, as a link to that page (checked above).
+        range.setRichTextValue(SpreadsheetApp.newRichTextValue().setText(c.value).setLinkUrl(c.link).build());
+      } else {
+        range.setValue(c.value);
+      }
     }
     SpreadsheetApp.flush();
     return reply_({ ok: true, written: cells.length });
@@ -110,14 +127,15 @@ function write_(sheet, tab, cells) {
 }
 
 /** Why this cell may not be written, or '' when it may. */
-function checkCell_(c, headers, allowed, dateHeaderLower, sheet, seen) {
+function checkCell_(c, headers, allowed, dateHeaderLower, detailHeaders, sheet, seen) {
   if (!c || typeof c !== 'object') return 'not a cell.';
   if (!Number.isInteger(c.row) || c.row < 2 || c.row > 100000) return 'that row can\'t be written (the heading row is never touched).';
   if (!Number.isInteger(c.col) || c.col < 0 || c.col >= headers.length) return 'that column is outside the sheet\'s headings.';
   const header = headers[c.col];
   const isLink = allowed.indexOf(header) >= 0;
   const isDate = header === dateHeaderLower;
-  if (!isLink && !isDate) return 'the column headed "' + header + '" is not one the script may write.';
+  const isDetail = detailHeaders.indexOf(header) >= 0;
+  if (!isLink && !isDate && !isDetail) return 'the column headed "' + header + '" is not one the script may write.';
   const key = c.row + ':' + c.col;
   if (seen[key]) return 'the same cell twice.';
   seen[key] = true;
@@ -130,10 +148,18 @@ function checkCell_(c, headers, allowed, dateHeaderLower, sheet, seen) {
   } else if (typeof v === 'number') {
     if (!isFinite(v) || v <= 0) return 'not a usable number.';
     if (!isDate) return 'only the date column takes a number.';
+    if (c.link !== undefined) return 'a link needs text to show.';
   } else {
     return 'a value must be text or a number.';
   }
-  if (isDate && sheet.getRange(c.row, c.col + 1).getValue() !== '') return 'the date cell already has something in it, so it is not changed.';
+  if (c.link !== undefined) {
+    if (header !== LINKED_HEADER || !isDetail) return 'only the Study Space page cell may be a link.';
+    if (typeof c.link !== 'string' || c.link.length > 500 || !SPACE_LINK.test(c.link)) return 'that link is not a WikiTree Space page.';
+  }
+  if (isDetail && typeof v !== 'string') return 'that cell takes text.';
+  if ((isDate || isDetail) && sheet.getRange(c.row, c.col + 1).getValue() !== '') {
+    return 'the ' + (isDate ? 'date' : '"' + header + '"') + ' cell already has something in it, so it is not changed.';
+  }
   return '';
 }
 

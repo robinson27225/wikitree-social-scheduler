@@ -157,3 +157,63 @@ describe("the sheet script: writing", () => {
     assert.equal(sheet.formats.has("ONS Showcase!3:2"), false, "a number is left as a number");
   });
 });
+
+describe("the sheet script: the Study cells of the OPS tab", () => {
+  const OPS = ["Study", "Date of Post", "Study Space page", "Notes", "", "Facebook link", "X link", "Links updated"];
+  const fresh = () => {
+    const sheet = newFakeSheet();
+    sheet.tabs.set("OPS Showcase", [OPS.slice(), ["Porto, Norte", 20261209, "Porto, Norte One Place Study"], ["", 20261216]]);
+    sheet.tabs.set("ONS Showcase", [["ONS", "Date of Post", "Study", "Facebook link", "Links updated"], ["Reilly", 20261215]]);
+    return { sheet, script: makeSheetScript(sheet) };
+  };
+  const put = (script: ReturnType<typeof makeSheetScript>, cells: unknown, tab = "OPS Showcase") => script.post({ secret: SCRIPT_SECRET, tab, action: "write", cells });
+  const PAGE = "https://www.wikitree.com/wiki/Space:Fort_Randolph,_West_Virginia_One_Place_Study";
+
+  it("fills Study and the Space page link when they are empty, with the page's name as the link's text", () => {
+    const { script, sheet } = fresh();
+    const r = put(script, [
+      { row: 3, col: 0, value: "Fort Randolph, West Virginia" },
+      { row: 3, col: 2, value: "Fort Randolph, West Virginia One Place Study", link: PAGE },
+    ]);
+    assert.deepEqual(r, { ok: true, written: 2 });
+    const grid = sheet.tabs.get("OPS Showcase")!;
+    assert.equal(grid[2][0], "Fort Randolph, West Virginia");
+    assert.equal(grid[2][2], "Fort Randolph, West Virginia One Place Study");
+    assert.equal(sheet.links.get("OPS Showcase!3:3"), PAGE);
+    assert.equal(sheet.links.has("OPS Showcase!3:1"), false, "the name is plain text");
+  });
+
+  it("never changes a Study cell that already has something in it", () => {
+    const { script, sheet } = fresh();
+    const before = JSON.stringify([...sheet.tabs]);
+    for (const cell of [{ row: 2, col: 0, value: "Other" }, { row: 2, col: 2, value: "Other page", link: PAGE }]) {
+      const r = put(script, [cell]);
+      assert.equal(r.ok, false);
+      assert.match(r.message, /already has something/);
+    }
+    assert.equal(JSON.stringify([...sheet.tabs]), before);
+  });
+
+  it("allows a link only in the Study Space page cell, only to a WikiTree Space page, and only as text with a link", () => {
+    const { script, sheet } = fresh();
+    const before = JSON.stringify([...sheet.tabs]);
+    for (const link of ["http://www.wikitree.com/wiki/Space:X", "https://evil.example/wiki/Space:X", "https://www.wikitree.com/wiki/Profile-1", "javascript:alert(1)", "https://www.wikitree.com/wiki/Space:X Y", "", 5, null]) {
+      assert.equal(put(script, [{ row: 3, col: 2, value: "Page", link }]).ok, false, String(link));
+    }
+    assert.equal(put(script, [{ row: 3, col: 0, value: "Name", link: PAGE }]).ok, false, "not on the Study cell");
+    assert.equal(put(script, [{ row: 3, col: 5, value: "https://ok.example/1", link: PAGE }]).ok, false, "not on a link column");
+    assert.equal(put(script, [{ row: 3, col: 2, value: 5 }]).ok, false, "text only");
+    assert.equal(put(script, [{ row: 3, col: 2, value: "=HYPERLINK(\"http://evil\")", link: PAGE }]).ok, false, "no formulas");
+    assert.equal(JSON.stringify([...sheet.tabs]), before);
+  });
+
+  it("does not open those columns on any other tab", () => {
+    const { script, sheet } = fresh();
+    const before = JSON.stringify([...sheet.tabs]);
+    const r = put(script, [{ row: 3, col: 2, value: "Anything" }], "ONS Showcase");
+    assert.equal(r.ok, false);
+    assert.match(r.message, /not one the script may write/);
+    assert.equal(JSON.stringify([...sheet.tabs]), before);
+  });
+});
+

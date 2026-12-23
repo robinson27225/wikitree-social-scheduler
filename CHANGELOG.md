@@ -2,6 +2,16 @@
 
 The version is shown in the app's header, so you can tell which copy is live. Newest first.
 
+## 1.5.4
+
+**Send links to the sheet also fills Study and Study Space page** (not yet deployed).
+
+- On the **OPS Showcase** tab, Send now also fills the **Study** cell (the place's name, as typed into the template's blank) and the **Study Space page** cell (the page's name as a link to its Space page, like the ones typed in by hand), both taken from the post. They are shown in the preview first. They are only filled when the cell is empty: something already there is left as it is and the dialog says so. Pressing Send when the links are already in the sheet fills just these two, and does not change "Links updated".
+- **The sheet's script must be updated once** (paste the new `docs/sheet-links-apps-script.gs` and deploy a New version; steps in HANDOVER.md). Until then the links are still written, and the dialog says the Study cells were skipped because the script is the older one. The script itself only allows those two cells on the OPS tab, only when empty, and only a link to a wikitree.com Space page.
+- If a post's link ends "One Place Study" twice (a typo from typing the full page name into the template's `placeid` blank, which the template already adds), the sheet gets it once and the preview warns. The post itself cannot be changed from here.
+- Fixed: after adding a row, the dialog's heading still said "No row for ..." in red while the table below showed the row. It now updates.
+- "Check the sheet" also says whether the OPS tab has the two columns.
+
 ## 1.5.3
 
 **The Short's still picture** (not yet deployed).

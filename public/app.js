@@ -2255,6 +2255,20 @@ async function refreshWiki() {
 let sheetPost = null;
 let sheetPreview = null;
 
+/** The Study and Study Space page cells: filled only when empty, so there is never a Replace box. */
+function sheetDetailRows(preview) {
+  return (preview.details ?? []).map((d) => {
+    let status;
+    if (d.state === "same") status = el("span", { class: "ok" }, "already in the sheet");
+    else if (d.state === "conflict") status = el("span", { class: "muted" }, "the sheet has ", el("code", {}, d.existing), ", left as it is");
+    else status = el("span", {}, "will be written");
+    return el("tr", {},
+      el("th", { scope: "row" }, d.label),
+      el("td", {}, d.link ? el("span", {}, d.value, " ", el("span", { class: "muted small" }, "(links to ", el("code", {}, d.link), ")")) : d.value),
+      el("td", {}, status));
+  });
+}
+
 function sheetRows(preview, replaceBoxes) {
   const rows = preview.channels.map((c) => {
     let status;
@@ -2271,7 +2285,15 @@ function sheetRows(preview, replaceBoxes) {
       el("td", {}, c.link ? el("code", {}, c.link) : ""),
       el("td", {}, status, box && el("label", { class: "small" }, box, " Replace it")));
   });
-  return el("table", { class: "sheet-links" }, el("tbody", {}, ...rows));
+  return el("table", { class: "sheet-links" }, el("tbody", {}, ...sheetDetailRows(preview), ...rows));
+}
+
+/** Says which tab and row the preview is about (or that the date has no row yet). */
+function sheetWhere(preview) {
+  $("sheet-where").replaceChildren(
+    preview.row
+      ? el("span", {}, "Tab ", el("strong", {}, preview.tab), ", row ", String(preview.row.number), ": ", el("strong", {}, preview.row.label || preview.date))
+      : el("span", { class: "err" }, `No row for ${preview.date} in ${preview.tab}.`));
 }
 
 async function refreshSheetLinks() {
@@ -2292,17 +2314,14 @@ async function refreshSheetLinks() {
   }
   sheetPreview = preview;
   const boxes = new Map();
-  $("sheet-where").replaceChildren(
-    preview.row
-      ? el("span", {}, "Tab ", el("strong", {}, preview.tab), ", row ", String(preview.row.number), ": ", el("strong", {}, preview.row.label || preview.date))
-      : el("span", { class: "err" }, `No row for ${preview.date} in ${preview.tab}.`));
+  sheetWhere(preview);
   const parts = [];
   for (const w of preview.warnings) parts.push(el("p", { class: "small err" }, w));
-  if (preview.row || preview.channels.some((c) => c.link)) parts.push(sheetRows(preview, boxes));
+  if (preview.row || preview.channels.some((c) => c.link) || (preview.details ?? []).length) parts.push(sheetRows(preview, boxes));
   if (preview.noLink.length) parts.push(el("p", { class: "small muted" }, `No link yet for: ${preview.noLink.join(", ")}. Add them to the post first if you want them in the sheet; those cells are left as they are.`));
   $("sheet-body").replaceChildren(...parts);
   sheetPost.boxes = boxes;
-  $("sheet-addrow").hidden = Boolean(preview.row) || !preview.channels.some((c) => c.link);
+  $("sheet-addrow").hidden = Boolean(preview.row) || !(preview.channels.some((c) => c.link) || (preview.details ?? []).length);
   $("sheet-addrow").textContent = `Add a row for ${preview.date} at row ${preview.addRowAt}`;
   $("sheet-send").disabled = !preview.row || !preview.canSend;
   if (preview.row && !preview.canSend) $("sheet-msg").textContent = "Nothing new to write.";
@@ -2325,16 +2344,21 @@ async function sendSheetLinks(addRow) {
   try {
     const r = await api(`/api/posts/${sheetPost.id}/sheet-links`, { method: "POST", body: { replace, addRow } });
     const lines = [];
+    const wroteDetails = r.details?.written ?? [];
     if (r.written.length) lines.push(`Wrote ${r.written.map((w) => w.label).join(", ")} to ${r.tab}, row ${r.row}${r.addedRow ? " (a new row)" : ""}. Links updated: ${r.updatedAt}.`);
-    else lines.push("Nothing was written.");
+    if (wroteDetails.length) lines.push(`${r.written.length ? "Also wrote" : `Wrote`} ${wroteDetails.map((w) => w.label).join(" and ")}${r.written.length ? "" : ` to ${r.tab}, row ${r.row}`}.`);
+    if (!r.written.length && !wroteDetails.length) lines.push("Nothing was written.");
     if (r.kept.length) lines.push(`Left as they were (the sheet has a different link): ${r.kept.map((k) => k.label).join(", ")}.`);
+    if (r.details?.kept?.length) lines.push(`Left as they were (already filled in the sheet): ${r.details.kept.map((k) => k.label).join(", ")}.`);
+    if (r.details?.skipped) lines.push(r.details.skipped);
     $("sheet-msg").textContent = lines.join(" ");
-    $("sheet-msg").className = `small ${r.written.length ? "ok" : ""}`;
+    $("sheet-msg").className = `small ${r.details?.skipped ? "err" : r.written.length || wroteDetails.length ? "ok" : ""}`;
     $("sheet-addrow").hidden = true;
     sheetPreview = null;
     const preview = await api(`/api/posts/${sheetPost.id}/sheet-links`).catch(() => null);
     if (preview) {
       const boxes = new Map();
+      sheetWhere(preview); // the heading too: it still said "No row" after a row had just been added
       $("sheet-body").replaceChildren(sheetRows(preview, boxes));
       sheetPost.boxes = boxes;
     }
