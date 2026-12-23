@@ -39,16 +39,20 @@ export function parseAltFile(text) {
 
 const baseOf = (name) => String(name).replace(/\.[^./\\]+$/, "").trim().toLowerCase();
 
-/** The chosen file for a picture code such as "KO": "KO.png" or "20270121 KO.png", but not "KO2.png" or "RG open.png" for "RG". */
-export function findPicture(files, code) {
+/**
+ * The chosen file for a picture code such as "KO": "KO.png" or "20270121 KO.png", but not "KO2.png" or "RG open.png" for "RG".
+ * A video and a picture can share a name ("RG short.mp4" and "RG short.png"): the video is preferred, unless only a picture will do.
+ */
+export function findPicture(files, code, { pictureOnly = false } = {}) {
   const want = String(code).trim().toLowerCase();
   if (!want) return null;
   const hits = files.filter((f) => {
+    if (pictureOnly && isVideoName(f.name)) return false;
     const b = baseOf(f.name);
     return b === want || b.endsWith(` ${want}`);
   });
-  // Prefer the shortest name (the plainest match); the same code with a video and a picture is told apart by the kind asked for.
-  return hits.sort((a, b) => a.name.length - b.name.length)[0] ?? null;
+  // Prefer a video, then the shortest name (the plainest match), whatever order the files were chosen in.
+  return hits.sort((a, b) => Number(isVideoName(b.name)) - Number(isVideoName(a.name)) || a.name.length - b.name.length)[0] ?? null;
 }
 
 const lower = (obj) => Object.fromEntries(Object.entries(obj ?? {}).filter(([, v]) => typeof v === "string").map(([k, v]) => [k.trim().toLowerCase(), v]));
@@ -108,7 +112,7 @@ export function buildPlan({ file, templates, accounts, files, alts = {}, existin
         }
         if (video) {
           const altCode = String(tpl.altFile ?? "").trim();
-          const altHit = altCode ? findPicture(files, altCode) : null;
+          const altHit = altCode ? findPicture(files, altCode, { pictureOnly: true }) : null;
           if (altCode && !altHit) problems.push(`The picture "${altCode}" (for channels that cannot show a video) is not among the files you chose.`);
           if (!altCode) notes.push("No picture is set for channels that cannot show a video. Any of them in the template will be refused.");
           if (altHit) {

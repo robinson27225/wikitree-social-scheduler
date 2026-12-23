@@ -43,7 +43,7 @@ export interface Template {
   picFile: string;
   /** Its alt text. May use the same {{blanks}} as the post text. */
   picAlt: string;
-  /** For a video post: the picture shown by channels that cannot show video (a code such as G2G), and its alt text. */
+  /** For a video post: the picture shown by channels that cannot show video (a code such as RG short), and its alt text. */
   altFile: string;
   altAlt: string;
   createdAt: string;

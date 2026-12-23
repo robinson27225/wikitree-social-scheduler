@@ -226,7 +226,7 @@ for (const [column, ddl] of [
 // The ten WTC_ templates Azure already has: say which stage and graphic each is for. Only the first time these columns appear, so
 // a stage she clears or changes later is never put back.
 if (firstChallengeColumns) for (const [name, stage, pic, alt] of [
-  ["WTC_Short", "open", "RG short", "G2G"],
+  ["WTC_Short", "open", "RG short", "RG short"],
   ["WTC_Open", "week_out", "RG open", ""],
   ["WTC_Reg", "two_days", "RG", ""],
   ["WTC_KO", "kickoff", "KO", ""],

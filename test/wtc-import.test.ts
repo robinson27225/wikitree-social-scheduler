@@ -29,7 +29,7 @@ const file = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 const templates = [
-  { id: 1, name: "WTC_Short", active: true, wtcStage: "open", picFile: "RG short", altFile: "G2G", picAlt: "", altAlt: "A photo of {{guest}}.", accountIds: [1, 2, 3], body: "Open {{week}} {{dates}} {{guest}}\nhttps://www.youtube.com/watch?v={{youtube}}\nhttps://www.wikitree.com/g2g/{{G2G}}", title: "Open {{week}}" },
+  { id: 1, name: "WTC_Short", active: true, wtcStage: "open", picFile: "RG short", altFile: "RG short", picAlt: "", altAlt: "A photo of {{guest}}.", accountIds: [1, 2, 3], body: "Open {{week}} {{dates}} {{guest}}\nhttps://www.youtube.com/watch?v={{youtube}}\nhttps://www.wikitree.com/g2g/{{G2G}}", title: "Open {{week}}" },
   { id: 2, name: "WTC_KO", active: true, wtcStage: "kickoff", picFile: "KO", altFile: "", picAlt: "Kick-off for {{guest}}", altAlt: "", accountIds: [1], body: "Kick-off {{week}} for {{guest}}\nhttps://www.wikitree.com/g2g/{{G2G}}", title: "" },
 ];
 const accounts = [
@@ -37,7 +37,7 @@ const accounts = [
   { id: 2, label: "Instagram feed", noVideo: "Instagram feed takes pictures", noImage: null, noText: "needs a picture" },
   { id: 3, label: "A text-only channel", noVideo: "no video", noImage: "no pictures", noText: null },
 ];
-const files = [{ name: "RG short.mp4" }, { name: "G2G.png" }, { name: "KO.png" }];
+const files = [{ name: "RG short.png" }, { name: "RG short.mp4" }, { name: "G2G.png" }, { name: "KO.png" }];
 const plan = (over: Record<string, unknown> = {}) => buildPlan({ file: file(), templates, accounts, files, ...over } as never);
 
 describe("reading the Kit's file", () => {
@@ -66,6 +66,21 @@ describe("matching a template's picture code to the files chosen", () => {
   });
 });
 
+describe("a video and a picture with the same name", () => {
+  it("uses the video for the post and the picture as its stand-in, in either order, and never the video for both", () => {
+    const pack = [{ name: "WTC 01 2027 RG short.mp4" }, { name: "WTC 01 2027 RG short.png" }];
+    for (const chosen of [pack, [...pack].reverse()]) {
+      const [open] = plan({ files: chosen });
+      assert.equal(open.picture?.name, "WTC 01 2027 RG short.mp4");
+      assert.equal(open.altPicture?.name, "WTC 01 2027 RG short.png");
+      assert.deepEqual(open.problems, []);
+    }
+    const [noStill] = plan({ files: [pack[0]] });
+    assert.equal(noStill.altPicture, null);
+    assert.match(noStill.problems.join(" "), /"RG short" \(for channels that cannot show a video\) is not among/);
+  });
+});
+
 describe("working out the rows", () => {
   it("fills the template from the file's values, uses the stand-in YouTube id, and keeps the Kit's time", () => {
     const [open] = plan();
@@ -79,7 +94,7 @@ describe("working out the rows", () => {
   it("a video goes with its stand-in picture, and channels that cannot show video use it or leave the media off", () => {
     const [open] = plan();
     assert.equal(open.picture?.name, "RG short.mp4");
-    assert.equal(open.altPicture?.name, "G2G.png");
+    assert.equal(open.altPicture?.name, "RG short.png");
     assert.equal(open.altPictureAlt, "A photo of Mark Burdack.");
     assert.deepEqual(open.overrides, { 2: { useAltImage: true }, 3: { noMedia: true } });
   });
@@ -202,7 +217,7 @@ describe("opening a database that has the older templates table", () => {
       assert.equal(run1.status, 0, run1.stderr);
       const rows = JSON.parse(run1.stdout.trim().split("\n").at(-1)!) as { name: string; wtc_stage: string; pic_file: string; alt_file: string }[];
       const by = Object.fromEntries(rows.map((r) => [r.name, r]));
-      assert.deepEqual([by.WTC_Short.wtc_stage, by.WTC_Short.pic_file, by.WTC_Short.alt_file], ["open", "RG short", "G2G"]);
+      assert.deepEqual([by.WTC_Short.wtc_stage, by.WTC_Short.pic_file, by.WTC_Short.alt_file], ["open", "RG short", "RG short"]);
       assert.deepEqual([by.WTC_Open.wtc_stage, by.WTC_Open.pic_file], ["week_out", "RG open"]);
       assert.deepEqual([by.WTC_Reg.wtc_stage, by.WTC_Reg.pic_file], ["two_days", "RG"]);
       assert.deepEqual([by.WTC_Rvl.wtc_stage, by.WTC_Rvl.pic_file], ["reveal", "RV"]);

@@ -2,6 +2,13 @@
 
 The version is shown in the app's header, so you can tell which copy is live. Newest first.
 
+## 1.5.3
+
+**The Short's still picture** (not yet deployed).
+
+- Import a challenge: a video and a picture can now share a name. With "RG short" in both boxes of the `WTC_Short` template, RG short.mp4 is the video and RG short.png is the picture for channels that cannot show a video. Before, the same name could pick the video for both.
+- An existing `WTC_Short` template still says G2G. Change it once: Templates, `WTC_Short`, "Picture for channels that cannot show a video", RG short.
+
 ## 1.5.2
 
 **Links to the other team tools** (not yet deployed).
