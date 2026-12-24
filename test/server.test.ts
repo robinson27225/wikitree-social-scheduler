@@ -1146,7 +1146,10 @@ describe("sending links to the sheet, before the sheet is connected", () => {
     const made = await call("POST", "/api/posts", { text: "A showcase", scheduledAt: later(500), accountIds: [manual] });
     const preview = await call("GET", `/api/posts/${made.json.id}/sheet-links`);
     assert.equal(preview.status, 400);
-    assert.match(preview.json.error, /isn't connected to a tab|isn't set up yet/);
+    assert.match(preview.json.error, /isn't connected to a tab|isn't set up yet|choose which tab/);
+    const chosen = await call("GET", `/api/posts/${made.json.id}/sheet-links?tab=${encodeURIComponent("Project Showcase")}`);
+    assert.equal(chosen.status, 400);
+    assert.match(chosen.json.error, /isn't set up yet|web app/i, "with a tab chosen, it says the sheet isn't connected");
     assert.equal((await call("GET", "/api/posts/abc/sheet-links")).status, 400);
     assert.equal((await call("POST", "/api/posts/abc/sheet-links", {})).status, 400);
     assert.equal((await call("POST", `/api/posts/${made.json.id}/sheet-links`, {})).status, 400, "nothing is written without a connection");

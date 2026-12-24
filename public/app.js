@@ -1252,7 +1252,7 @@ function renderPost(post) {
       sharedEditable && el("button", { onclick: () => openEdit(post) }, somePosted ? "Edit text & time for the rest" : "Edit shared text & time"),
       post.targets.some((t) => t.status === "posted") &&
         el("button", { onclick: () => (post.wtc ? openWtcTable(post.wtc.challenge) : openWiki({ post: post.id })) }, post.wtc ? "Challenge table" : "Wiki table row"),
-      post.sheetTab && post.targets.some((t) => t.status === "posted") &&
+      (post.sheetTab || post.templateId == null) && post.targets.some((t) => t.status === "posted") &&
         el("button", { onclick: () => openSheetLinks(post) }, "Send links to the sheet"),
       el("button", { class: post.wtc ? "" : "link", onclick: () => openWtcPost(post) }, post.wtc ? `Challenge: ${post.wtc.challenge}, ${post.wtc.phaseLabel}` : "Challenge post…"),
       state.accounts.some((a) => !post.targets.some((t) => t.accountId === a.id)) &&
@@ -2319,8 +2319,13 @@ async function refreshSheetLinks() {
   $("sheet-where").textContent = "Reading the sheet…";
   $("sheet-body").replaceChildren();
   let preview;
+  if (sheetPost.needsTab && !sheetPost.tab) {
+    $("sheet-where").textContent = "";
+    $("sheet-msg").textContent = "Choose the tab above, and the sheet is read.";
+    return;
+  }
   try {
-    preview = await api(`/api/posts/${sheetPost.id}/sheet-links`);
+    preview = await api(`/api/posts/${sheetPost.id}/sheet-links${sheetPost.needsTab ? `?tab=${encodeURIComponent(sheetPost.tab)}` : ""}`);
   } catch (e) {
     $("sheet-where").textContent = "";
     $("sheet-msg").textContent = e.message;
@@ -2343,7 +2348,11 @@ async function refreshSheetLinks() {
 }
 
 function openSheetLinks(post) {
-  sheetPost = { id: post.id, boxes: new Map() };
+  // A post with no template has no tab of its own, so the dialog asks, starting from the tab for the day it went out.
+  const needsTab = !post.sheetTab && post.templateId == null;
+  sheetPost = { id: post.id, boxes: new Map(), needsTab, tab: needsTab ? post.sheetTabGuess || "" : "" };
+  $("sheet-tab-field").hidden = !needsTab;
+  if (needsTab) $("sheet-tab").value = sheetPost.tab;
   sheetPreview = null;
   $("sheet-dialog").showModal();
   refreshSheetLinks();
@@ -2357,7 +2366,7 @@ async function sendSheetLinks(addRow) {
   $("sheet-msg").className = "small";
   $("sheet-msg").textContent = "Writing to the sheet…";
   try {
-    const r = await api(`/api/posts/${sheetPost.id}/sheet-links`, { method: "POST", body: { replace, addRow } });
+    const r = await api(`/api/posts/${sheetPost.id}/sheet-links`, { method: "POST", body: { replace, addRow, ...(sheetPost.needsTab ? { tab: sheetPost.tab } : {}) } });
     const lines = [];
     const wroteDetails = r.details?.written ?? [];
     if (r.written.length) lines.push(`Wrote ${r.written.map((w) => w.label).join(", ")} to ${r.tab}, row ${r.row}${r.addedRow ? " (a new row)" : ""}. Links updated: ${r.updatedAt}.`);
@@ -2370,7 +2379,7 @@ async function sendSheetLinks(addRow) {
     $("sheet-msg").className = `small ${r.details?.skipped ? "err" : r.written.length || wroteDetails.length ? "ok" : ""}`;
     $("sheet-addrow").hidden = true;
     sheetPreview = null;
-    const preview = await api(`/api/posts/${sheetPost.id}/sheet-links`).catch(() => null);
+    const preview = await api(`/api/posts/${sheetPost.id}/sheet-links${sheetPost.needsTab ? `?tab=${encodeURIComponent(sheetPost.tab)}` : ""}`).catch(() => null);
     if (preview) {
       const boxes = new Map();
       sheetWhere(preview); // the heading too: it still said "No row" after a row had just been added
@@ -2848,6 +2857,11 @@ async function init() {
   });
   $("wiki-close").addEventListener("click", () => $("wiki-dialog").close());
   $("sheet-close").addEventListener("click", () => $("sheet-dialog").close());
+  $("sheet-tab").addEventListener("change", () => {
+    if (!sheetPost) return;
+    sheetPost.tab = $("sheet-tab").value;
+    refreshSheetLinks();
+  });
   $("sheetlinks-check").addEventListener("click", async (e) => {
     const button = e.currentTarget;
     button.disabled = true;

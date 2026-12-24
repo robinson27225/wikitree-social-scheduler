@@ -2,6 +2,13 @@
 
 The version is shown in the app's header, so you can tell which copy is live. Newest first.
 
+## 1.5.6
+
+**Send links to the sheet now shows on a post that wasn't made from a template** (not yet deployed).
+
+- A post typed in with "Text-only post" (or any post with no template) had no button, because the button needed a template linked to a sheet tab. It now shows. The dialog asks "Which tab of the sheet is it for?", starting from the tab for the day the post went out (Tuesday ONS, Wednesday OPS, Thursday PSH, Friday CSH). Nothing is read or written until a tab is chosen, and the preview still comes before Send.
+- A post made from a template still uses the tab chosen for that template in Settings, and a template set to "not sent" still has no button.
+
 ## 1.5.5
 
 **No more refusing a post for being too long, and the tick boxes are in your order** (not yet deployed).

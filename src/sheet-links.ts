@@ -66,6 +66,21 @@ export function tabForTemplate(templateId: number | null | undefined): string | 
   return tab && tabInfo(tab) ? tab : null;
 }
 
+/**
+ * The tab a post's links go to. A post made from a template uses the tab chosen for that template in Settings. A post made
+ * without a template (a text-only post typed in by hand) has none, so the person picks one when sending: `chosen`.
+ */
+function tabForPost(templateId: number | null, chosen?: string | null): string | null {
+  if (templateId != null) return tabForTemplate(templateId);
+  return chosen && tabInfo(chosen) ? chosen : null;
+}
+
+/** For a post without a template: the tab whose usual day of the week matches the day it went out (Eastern time), or null. */
+export function guessTabForDate(scheduledAt: string): string | null {
+  const dow = new Date(`${easternDate(scheduledAt)}T12:00:00Z`).getUTCDay();
+  return SHOWCASE_TABS.find((t) => t.weekday === dow)?.tab ?? null;
+}
+
 export function listSheetLinkSettings() {
   const map = savedMap();
   return {
@@ -392,11 +407,15 @@ function planDetails(info: ShowcaseTab, located: Located, links: PostInfo, row: 
 
 const weekdayName = (n: number) => ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][n];
 
-export async function previewSheetLinks(postId: number): Promise<SheetLinksPreview> {
+export async function previewSheetLinks(postId: number, chosenTab?: string | null): Promise<SheetLinksPreview> {
   const links = postLinks(postId);
-  const tab = tabForTemplate(links.templateId);
+  const tab = tabForPost(links.templateId, chosenTab);
   const info = tab ? tabInfo(tab) : null;
-  if (!tab || !info) throw new HttpError(400, "This post's template isn't connected to a tab of the sheet. An administrator can do that in Settings, under Sheet links.");
+  if (!tab || !info) {
+    throw new HttpError(400, links.templateId == null
+      ? "This post wasn't made from a template, so choose which tab of the sheet it belongs to."
+      : "This post's template isn't connected to a tab of the sheet. An administrator can do that in Settings, under Sheet links.");
+  }
   const date = easternDate(links.scheduledAt);
   const located = await locate(info, date);
 
@@ -434,6 +453,8 @@ export interface SendOptions {
   replace?: string[];
   /** add a row at the bottom for this date when the sheet has none */
   addRow?: boolean;
+  /** the tab picked by the person, used only for a post that wasn't made from a template */
+  tab?: string;
   now?: Date;
 }
 
@@ -463,7 +484,7 @@ export interface SendResult {
  */
 export async function sendSheetLinks(postId: number, options: SendOptions = {}): Promise<SendResult> {
   const links = postLinks(postId);
-  const tab = tabForTemplate(links.templateId);
+  const tab = tabForPost(links.templateId, options.tab);
   const info = tab ? tabInfo(tab) : null;
   if (!tab || !info) throw new HttpError(400, "This post's template isn't connected to a tab of the sheet.");
   const date = easternDate(links.scheduledAt);

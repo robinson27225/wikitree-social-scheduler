@@ -246,6 +246,30 @@ describe("the preview and the send", () => {
     assert.equal(grid[2][t.col("LinkedIn link")], "https://www.linkedin.com/feed/update/urn:li:share:1");
   });
 
+  it("lets a post made without a template choose its tab, starting from the day it went out", async () => {
+    const t = tab("Project Showcase", ["Post Week", "Project"]);
+    const grid = tabs.get("Project Showcase")!;
+    grid.push(["12/24/2026", "England Project"]);
+    const typedIn = post(null, "2026-12-24T14:42:00.000Z", [[li, "https://www.linkedin.com/feed/update/urn:li:share:77"]]);
+
+    assert.equal(links.guessTabForDate("2026-12-24T14:42:00.000Z"), "Project Showcase", "a Thursday is the Project Showcase day");
+    assert.equal(links.guessTabForDate("2026-12-23T11:30:00.000Z"), "OPS Showcase");
+    assert.equal(links.guessTabForDate("2026-12-21T15:00:00.000Z"), null, "a Monday has no showcase");
+
+    await assert.rejects(links.previewSheetLinks(typedIn), /choose which tab/);
+    await assert.rejects(links.previewSheetLinks(typedIn, "Not A Tab"), /choose which tab/);
+    const preview = await links.previewSheetLinks(typedIn, "Project Showcase");
+    assert.equal(preview.row?.number, 2);
+    await assert.rejects(links.sendSheetLinks(typedIn), /isn't connected/);
+    await links.sendSheetLinks(typedIn, { tab: "Project Showcase" });
+    assert.equal(grid[1][t.col("LinkedIn link")], "https://www.linkedin.com/feed/update/urn:li:share:77");
+  });
+
+  it("ignores a chosen tab for a post whose template has none (that choice stays in Settings)", async () => {
+    const plain = post(qow, FRIDAY, [[fb, "https://www.facebook.com/WikiTreeOfficial/posts/21"]]);
+    await assert.rejects(links.previewSheetLinks(plain, "Project Showcase"), /isn't connected to a tab/);
+  });
+
   it("says there is no row, never guesses a neighbour, and adds one at the bottom only when asked", async () => {
     const t = tab("OPS Showcase", ["Date of Post", "Study"]);
     const grid = tabs.get("OPS Showcase")!;

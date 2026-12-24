@@ -414,6 +414,16 @@
     <dialog id="sheet-dialog">
       <form method="dialog" id="sheet-form">
         <h2>Send links to the sheet</h2>
+        <label class="field" id="sheet-tab-field" hidden>
+          <span>This post wasn't made from a template. Which tab of the sheet is it for?</span>
+          <select id="sheet-tab">
+            <option value="">Choose a tab…</option>
+            <option value="Cemetery Showcase">Cemetery Showcase (CSH)</option>
+            <option value="ONS Showcase">ONS Showcase (ONS)</option>
+            <option value="Project Showcase">Project Showcase (PSH)</option>
+            <option value="OPS Showcase">OPS Showcase (OPS)</option>
+          </select>
+        </label>
         <p id="sheet-where" class="small"></p>
         <div id="sheet-body"></div>
         <p id="sheet-msg" class="small"></p>

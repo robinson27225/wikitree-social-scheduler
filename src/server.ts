@@ -43,7 +43,7 @@ import { config } from "./config.ts";
 import { readMemory, startMemorySampler } from "./resources.ts";
 import { listColumnSettings, restoreProjectFacebookColumns, saveColumnSettings, wikiRows } from "./wiki.ts";
 import { ACCOUNT_ORDER_SQL, seedAccountOrder } from "./account-order.ts";
-import { checkSheet, listSheetLinkSettings, previewSheetLinks, saveSheetLinkSettings, seedSheetLinkTabs, sendSheetLinks, tabForTemplate } from "./sheet-links.ts";
+import { checkSheet, guessTabForDate, listSheetLinkSettings, previewSheetLinks, saveSheetLinkSettings, seedSheetLinkTabs, sendSheetLinks, tabForTemplate } from "./sheet-links.ts";
 import { checkWtc, listChallenges, phaseLabel, removeBuiltInGuestTags, saveWtcRows, WTC_PHASES, wtcRows, wtcTable } from "./wtc.ts";
 import { archiveInfo, checkArchivableMonth, clearMonth, collectStats, importTikTokCsv, monthBeforeLast, monthLabel, monthlyCsv, statsRows } from "./stats.ts";
 import { createTemplate, deleteTemplate, getTemplate, leftoverPlaceholders, listSkips, listTemplates, alignWikiCellsWithLivePage, seedTemplates, seedWikiSettings, setSkip, updateTemplate } from "./templates.ts";
@@ -314,6 +314,8 @@ function postsWithTargets(whereSql = "", ...params: unknown[]) {
       templateId: post.template_id ?? null,
       // The tab of the Social Media Post Schedule sheet this post's links can be sent to, or null (Settings > Sheet links).
       sheetTab: tabForTemplate(post.template_id),
+      // A post typed in without a template has no tab; the dialog asks. This is the tab for the day it went out, to start from.
+      sheetTabGuess: post.template_id == null ? guessTabForDate(String(post.scheduled_at)) : null,
       wtc: post.wtc_phase ? { challenge: post.wtc_challenge, phase: post.wtc_phase, phaseLabel: phaseLabel(String(post.wtc_phase)) } : null,
       scheduledAt: post.scheduled_at,
       targets: all(
@@ -1177,7 +1179,7 @@ app.put("/api/sheet-links/settings", requireAdmin, (req, res) => {
 app.get("/api/posts/:id/sheet-links", async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id)) throw new HttpError(400, "That isn't a post.");
-  res.json(await previewSheetLinks(id));
+  res.json(await previewSheetLinks(id, typeof req.query.tab === "string" ? req.query.tab : null));
 });
 
 /** Writes the links to the sheet. Only ever called by pressing Send on that preview. */
@@ -1185,7 +1187,7 @@ app.post("/api/posts/:id/sheet-links", async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id)) throw new HttpError(400, "That isn't a post.");
   const replace = Array.isArray(req.body?.replace) ? req.body.replace.filter((h: unknown): h is string => typeof h === "string") : [];
-  const result = await sendSheetLinks(id, { replace, addRow: req.body?.addRow === true });
+  const result = await sendSheetLinks(id, { replace, addRow: req.body?.addRow === true, tab: typeof req.body?.tab === "string" ? req.body.tab : undefined });
   audit(req, "sheet-links.send", `post ${id} to ${result.tab} row ${result.row}: ${result.written.map((w) => w.label).join(", ") || "nothing written"}`);
   res.json(result);
 });
