@@ -2,6 +2,12 @@
 
 The version is shown in the app's header, so you can tell which copy is live. Newest first.
 
+## 1.5.7
+
+**A clear message when SHEET_SCRIPT_URL leads to the wrong web app** (not yet deployed).
+
+- The dialog said only "The sheet's web app said no." when the stored address answered like some other Apps Script (it answered "Please sign in with WikiTree again", which is a Team Tools reply). It now says the address answered but not like the sheet's script, quotes what it said, and tells you to copy the Web app URL from the sheet's own script (Extensions > Apps Script > Deploy > Manage deployments).
+
 ## 1.5.6
 
 **Send links to the sheet now shows on a post that wasn't made from a template** (not yet deployed).

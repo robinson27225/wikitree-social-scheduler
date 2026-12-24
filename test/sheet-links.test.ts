@@ -379,6 +379,17 @@ describe("the preview and the send", () => {
     await assert.rejects(links.previewSheetLinks(id), /2 rows for 2027-01-15/);
   });
 
+  it("says plainly when the address leads to some other web app, instead of a bare 'said no'", async () => {
+    const { startFake } = await import("./fake.ts");
+    const other = await startFake(() => ({ json: { ok: false, signedOut: true, error: "Please sign in with WikiTree again." } }));
+    try {
+      const client = new sheets.SheetsClient({ url: `${other.base}/exec`, secret: SCRIPT_SECRET });
+      await assert.rejects(client.readTab("Project Showcase"), /not like the sheet's script.*Please sign in with WikiTree again.*SHEET_SCRIPT_URL/s);
+    } finally {
+      other.close();
+    }
+  });
+
   it("says plainly when the template has no tab, the post is unknown, or the tab does not exist", async () => {
     const plain = post(qow, FRIDAY, [[fb, "https://www.facebook.com/WikiTreeOfficial/posts/11"]]);
     await assert.rejects(links.previewSheetLinks(plain), /isn't connected to a tab/);

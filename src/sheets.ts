@@ -187,8 +187,17 @@ export class SheetsClient {
         return new HttpError(502, reply.message || "The sheet has no tab of that name. Check the tab's name, or the Sheet links setting.");
       case "busy":
         return new HttpError(502, "The sheet is busy with another update. Try again in a moment.");
-      default:
+      case "bad_cell":
+      case "bad_request":
+      case "script":
         return new HttpError(502, `The sheet's web app said no${reply.message ? `: ${String(reply.message).slice(0, 200)}` : ""}.`);
+      default:
+        // None of the script's own answers: the address leads to some other web app (a different Apps Script project, say).
+        return new HttpError(
+          502,
+          `The address in SHEET_SCRIPT_URL answered, but not like the sheet's script${reply.error ? ` (it said: "${String(reply.error).slice(0, 80)}")` : ""}. It is probably another web app's address. ` +
+            "Open the sheet's own script (Extensions > Apps Script > Deploy > Manage deployments), copy its Web app URL, and set SHEET_SCRIPT_URL to that.",
+        );
     }
   }
 
