@@ -194,13 +194,24 @@ describe("per-channel changes to a post", () => {
     assert.equal(back.text, "Shared text #WikiTree");
   });
 
-  it("checks each channel's own text against that platform's limit", async () => {
+  it("doesn't refuse a channel's own text for being over that platform's limit (the page warns instead)", async () => {
     await schedule([bluesky]);
     const t = (await latestPost()).targets[0];
-    const tooLong = await call("PATCH", `/api/targets/${t.id}`, { text: "x".repeat(300) });
-    assert.equal(tooLong.status, 400);
-    assert.match(tooLong.json.error, /Too long for Bluesky stand-in: 300 of 280/);
-    assert.equal((await latestPost()).targets[0].customText, false, "a refused edit changes nothing");
+    const long = await call("PATCH", `/api/targets/${t.id}`, { text: "x".repeat(300) });
+    assert.equal(long.status, 200);
+    const after = (await latestPost()).targets[0];
+    assert.equal(after.customText, true);
+    assert.equal(after.text.length, 300);
+    assert.equal(after.textLimit, 280, "the limit is still told to the page, which counts against it");
+    await call("PATCH", `/api/targets/${t.id}`, { text: "" });
+  });
+
+  it("schedules text that is over a platform's limit, and leaves the limit to the page to warn about", async () => {
+    const r = await call("POST", "/api/posts", {
+      libraryId: picId, text: "y".repeat(400), altText: "A green square", scheduledAt: later(120), accountIds: [bluesky],
+    });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.equal((await latestPost()).targets[0].textLimit, 280);
   });
 
   it("won't let a channel drop the media if that platform can't post without it", async () => {

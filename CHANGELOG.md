@@ -2,6 +2,15 @@
 
 The version is shown in the app's header, so you can tell which copy is live. Newest first.
 
+## 1.5.5
+
+**No more refusing a post for being too long, and the tick boxes are in your order** (not yet deployed).
+
+- A post is never refused for length any more, on any channel, on Schedule, in the channel editor, or when importing a challenge. Places you post by hand (X, Reddit, TikTok, YouTube Community, the manual LinkedIn) have no counter at all, and their old "Character limit" setting is no longer used.
+- The character counts stay for the channels the Scheduler posts to itself (Bluesky 300, Threads 500, and the others). A channel that is over shows in red, with a line underneath saying which one to trim. It is only a warning. A channel that is really too long will refuse the post itself when it goes out.
+- Draft with Claude only keeps a draft short enough for those channels, not for the hand-posted ones.
+- The tick boxes (and the account list in Settings) are now in this order: Bluesky, Instagram, LinkedIn, Mastodon, Reddit, Threads, Twitter (main), YouTube (by hand), YouTube (API), TikTok, Facebook (main), Twitter (WTC), Facebook (USBH), Facebook (WT Days). It is set once, the first time this version starts. An account added later goes at the end.
+
 ## 1.5.4
 
 **Send links to the sheet also fills Study and Study Space page** (not yet deployed).

@@ -33,10 +33,10 @@ export const manual: Provider = {
     },
     {
       name: "maxChars",
-      label: "Character limit (optional)",
+      label: "Character limit (no longer used)",
       type: "text",
-      placeholder: "280",
-      help: "Warns you while writing if the post is too long for that place, for example 280 for X.",
+      placeholder: "",
+      help: "Not used any more. The Scheduler doesn't count or limit characters for places you post by hand; you see the limit when you post there.",
     },
     {
       name: "countLikeX",

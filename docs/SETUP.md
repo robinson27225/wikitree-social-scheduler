@@ -196,8 +196,8 @@ Every Reddit post needs a **title**; the app asks for one when you tick a Reddit
 Settings > **Add by hand** > type **Manual**. Give it a name (for example `X: WikiTreers`) and fill in:
 
 - **Where you post it**: the web address the Queue's **Open the page** button goes to. Put `{text}` and `{title}` in it and they're replaced with the post's text and title, so the page opens already written.
-- **Character limit** (optional): warns you while writing if the post is too long for that place.
-- **Count links as 23 characters** (tick for X): so a post with a long link isn't wrongly flagged as too long.
+- **Character limit** (no longer used): the Scheduler does not count or limit characters for places you post by hand. You see the limit on the platform itself.
+- **Count links as 23 characters** (no longer matters, since hand-posted places have no counter).
 - **This place needs a title** (tick for Reddit): adds a required Title box.
 
 Recipes:

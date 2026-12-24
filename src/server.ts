@@ -42,6 +42,7 @@ import { audit, AUDIT_KEEP_DAYS, pruneAudit, recentAudit } from "./audit.ts";
 import { config } from "./config.ts";
 import { readMemory, startMemorySampler } from "./resources.ts";
 import { listColumnSettings, restoreProjectFacebookColumns, saveColumnSettings, wikiRows } from "./wiki.ts";
+import { ACCOUNT_ORDER_SQL, seedAccountOrder } from "./account-order.ts";
 import { checkSheet, listSheetLinkSettings, previewSheetLinks, saveSheetLinkSettings, seedSheetLinkTabs, sendSheetLinks, tabForTemplate } from "./sheet-links.ts";
 import { checkWtc, listChallenges, phaseLabel, removeBuiltInGuestTags, saveWtcRows, WTC_PHASES, wtcRows, wtcTable } from "./wtc.ts";
 import { archiveInfo, checkArchivableMonth, clearMonth, collectStats, importTikTokCsv, monthBeforeLast, monthLabel, monthlyCsv, statsRows } from "./stats.ts";
@@ -244,9 +245,9 @@ async function validatePost(
     const refusal = provider.accepts(effectiveKind, config);
     if (refusal) throw new HttpError(400, `${account.label}: ${refusal}`);
 
-    const used = provider.countText(effectiveText, config);
-    const limit = provider.textLimit(config);
-    if (used > limit) throw new HttpError(400, `Too long for ${account.label}: ${used} of ${limit} characters.`);
+    // Length is not checked here. The page counts characters for the channels that have a tight limit (Bluesky, Threads) and
+    // warns, but never stops a post: a place posted by hand has no limit the app could know, and a platform that does have one
+    // refuses an over-long post itself when it goes out.
 
     // Manual accounts may be given their title later, in the Queue, so only automatic platforms insist now.
     const needsTitle = provider.needsTitleFor ? provider.needsTitleFor(config) : provider.needsTitle;
@@ -470,7 +471,7 @@ app.get("/api/providers", (_req, res) => {
 });
 
 app.get("/api/accounts", (_req, res) => {
-  res.json(all("SELECT * FROM accounts WHERE retired = 0 ORDER BY id").map(accountRow));
+  res.json(all(`SELECT * FROM accounts WHERE retired = 0 ORDER BY ${ACCOUNT_ORDER_SQL}`).map(accountRow));
 });
 
 app.post("/api/accounts", requireAdmin, async (req, res) => {
@@ -1326,7 +1327,8 @@ app.post("/api/draft", async (req, res) => {
         return row ? [row] : [];
       })
     : [];
-  const limits = accounts.map((a) => providerFor(a.kind).textLimit(readConfig(a.config)));
+  // Places posted by hand have no limit the app enforces, so they don't shorten what Claude drafts.
+  const limits = accounts.filter((a) => !providerFor(a.kind).manual).map((a) => providerFor(a.kind).textLimit(readConfig(a.config)));
   try {
     const options = await draft({
       kind,
@@ -1375,6 +1377,7 @@ moveSharedKeyToItsOwner();
 seedTemplates();
 seedWikiSettings();
 seedSheetLinkTabs();
+seedAccountOrder();
 {
   const aligned = alignWikiCellsWithLivePage();
   if (aligned.changed.length) console.log(`Wiki table cells now match the live Social Media Posts page: ${aligned.changed.join("; ")}.`);

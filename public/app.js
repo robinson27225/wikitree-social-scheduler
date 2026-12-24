@@ -957,16 +957,25 @@ function renderCounters() {
   const box = $("counters");
   box.replaceChildren();
   const text = $("text").value;
+  const over = [];
   for (const account of chosenAccounts()) {
+    // A place you post by hand has no limit the Scheduler enforces (X, Reddit, TikTok...), so no counter for it.
+    if (account.manual) continue;
     const used = countText(text, account.kind);
+    if (used > account.textLimit) over.push(account.label);
     box.append(
       el("span", { class: `count ${used > account.textLimit ? "over" : ""}` }, `${account.label}: ${used}/${account.textLimit}`),
     );
   }
+  // Only a warning: it never stops a post from being scheduled.
+  if (over.length) {
+    box.append(el("span", { class: "muted small" }, `Over the limit for ${over.join(", ")}. You can still schedule it, but ${over.length === 1 ? "that channel" : "those channels"} will probably refuse it when it goes out. Trim it, or give ${over.length === 1 ? "that channel" : "each"} its own shorter text.`));
+  }
 }
 
+/** The tightest limit among the channels the Scheduler posts to itself (for how long a draft may be). */
 function minLimit() {
-  const chosen = chosenAccounts();
+  const chosen = chosenAccounts().filter((a) => !a.manual);
   return chosen.length ? Math.min(...chosen.map((a) => a.textLimit)) : 300;
 }
 
@@ -1457,8 +1466,14 @@ function updateChannelCount() {
   $("channel-text").disabled = shared;
   if (shared) $("channel-text").value = post.text;
   const used = countText($("channel-text").value, t.kind);
-  $("channel-count").textContent = `${used} of ${t.textLimit} characters`;
-  $("channel-count").style.color = used > t.textLimit ? "var(--bad)" : "";
+  if (t.manual) {
+    // Posted by hand: the Scheduler knows no limit for it.
+    $("channel-count").textContent = `${used} characters`;
+    $("channel-count").style.color = "";
+  } else {
+    $("channel-count").textContent = `${used} of ${t.textLimit} characters${used > t.textLimit ? " (over the limit: this channel will probably refuse it)" : ""}`;
+    $("channel-count").style.color = used > t.textLimit ? "var(--bad)" : "";
+  }
 }
 
 function openChannelEdit(post, t) {
@@ -2624,7 +2639,7 @@ function renderTplCounters() {
   // Blanks count as their default text, a blank marked optional counts as nothing, and a blank with no default stays as its {{marker}}.
   const text = fillTemplate(body, {});
   const ticked = new Set([...document.querySelectorAll("#tpl-accounts input[data-tpl-account]:checked")].map((i) => Number(i.dataset.tplAccount)));
-  const chips = state.accounts.filter((a) => ticked.has(a.id)).map((a) => {
+  const chips = state.accounts.filter((a) => ticked.has(a.id) && !a.manual).map((a) => {
     const used = countText(text, a.kind);
     return el("span", { class: `count ${used > a.textLimit ? "over" : ""}`, title: used > a.textLimit ? `${used - a.textLimit} over this channel's limit` : "" }, `${a.label}: ${used}/${a.textLimit}`);
   });

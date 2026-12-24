@@ -188,6 +188,8 @@ const postColumns = (db.prepare("PRAGMA table_info(posts)").all() as { name: str
 // An account taken out of use but kept so the record of what was posted through it (links, wiki rows, numbers) survives.
 const accountColumns = (db.prepare("PRAGMA table_info(accounts)").all() as { name: string }[]).map((c) => c.name);
 if (!accountColumns.includes("retired")) db.exec("ALTER TABLE accounts ADD COLUMN retired INTEGER NOT NULL DEFAULT 0");
+// Where the account comes in lists and tick boxes (see account-order.ts). 0 means no place yet, which goes last.
+if (!accountColumns.includes("sort_order")) db.exec("ALTER TABLE accounts ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0");
 // Each person's own Anthropic API key for "Draft with Claude" (encrypted like the other secrets).
 const userColumns = (db.prepare("PRAGMA table_info(users)").all() as { name: string }[]).map((c) => c.name);
 if (!userColumns.includes("anthropic_key")) db.exec("ALTER TABLE users ADD COLUMN anthropic_key TEXT NOT NULL DEFAULT ''");
